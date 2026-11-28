@@ -399,10 +399,10 @@ export default class SynapseController {
 
     static async updateServidor(req, res) {
         try {
-            const { ruta_backend, estado, id_proyecto, version, notas, api_key } = req.body;
+            const { ruta_backend, estado, id_proyecto, version, notas, api_key, telemetria_activa } = req.body;
 
             // Preparar datos para actualizar
-            const updateData = { ruta_backend, estado, id_proyecto, version, notas };
+            const updateData = { ruta_backend, estado, id_proyecto, version, notas, telemetria_activa };
 
             // Solo se toca la API key cuando llega un valor real.
             //

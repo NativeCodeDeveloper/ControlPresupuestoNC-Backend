@@ -559,7 +559,7 @@ export async function createServidor({ ruta_backend, estado, id_proyecto, versio
     return { id_servidor: result.insertId };
 }
 
-export async function updateServidor(id, { ruta_backend, estado, id_proyecto, version, notas, api_key_encrypted }) {
+export async function updateServidor(id, { ruta_backend, estado, id_proyecto, version, notas, api_key_encrypted, telemetria_activa }) {
     const fields = [];
     const vals   = [];
     if (ruta_backend !== undefined) { fields.push('ruta_backend = ?'); vals.push(ruta_backend); }
@@ -568,6 +568,11 @@ export async function updateServidor(id, { ruta_backend, estado, id_proyecto, ve
     if (version      !== undefined) { fields.push('version = ?');      vals.push(version || null); }
     if (notas        !== undefined) { fields.push('notas = ?');        vals.push(notas || null); }
     if (api_key_encrypted !== undefined) { fields.push('api_key_encrypted = ?'); vals.push(api_key_encrypted || null); }
+    // Estricto: "false" o "0" como string apagan, no encienden (un truthy simple los tomaría como 1).
+    if (telemetria_activa !== undefined && telemetria_activa !== null) {
+        fields.push('telemetria_activa = ?');
+        vals.push([true, 1, '1', 'true'].includes(telemetria_activa) ? 1 : 0);
+    }
     if (!fields.length) return;
     vals.push(id);
     await db().ejecutarQuery(
@@ -587,7 +592,7 @@ export async function deleteServidor(id) {
 
 export async function getProyectosActivos() {
     return db().ejecutarQuery(
-        `SELECT id_proyecto, nombre FROM proyectos WHERE activo = 1 ORDER BY nombre ASC`,
+        `SELECT id_proyecto, nombre, nombre_cliente, codigo_interno FROM proyectos WHERE activo = 1 ORDER BY nombre ASC`,
         []
     );
 }

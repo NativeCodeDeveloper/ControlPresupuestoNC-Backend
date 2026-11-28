@@ -751,11 +751,18 @@ async function _derivarDesdeSerie(nombreCliente, data) {
  */
 export async function refreshUsoMetricsCache() {
   try {
+    // s.activo = 1: un servidor dado de baja en Synapse (reemplazado por uno
+    // nuevo) seguía respondiendo 404 y pisaba el ultimo_error del cliente
+    // aunque su servidor nuevo sí reportara.
+    // telemetria_activa = 0: backend antiguo sin /health-metrics, no se llama.
+    const conTelemetria = await _hasColumn('synapse_servidores', 'telemetria_activa');
     const clientes = await db().ejecutarQuery(`
       SELECT p.nombre_cliente, s.ruta_backend, s.api_key_encrypted
       FROM synapse_servidores s
       INNER JOIN proyectos p ON s.id_proyecto = p.id_proyecto
       WHERE s.ruta_backend IS NOT NULL AND s.ruta_backend != ''
+        AND s.activo = 1
+        ${conTelemetria ? 'AND s.telemetria_activa = 1' : ''}
     `, []);
     // Ya no se exige api_key_encrypted: la mayoría de los clientes usa la key
     // global y no tiene una propia guardada. Los que no tengan ninguna fallan
@@ -862,10 +869,11 @@ export async function getAllScores(filter = 'activos') {
       porCliente.get(p.nombre_cliente).push(p);
     }
 
-    const [dteRechazadoIds, valorCeiling, usoCacheMap] = await Promise.all([
+    const [dteRechazadoIds, valorCeiling, usoCacheMap, sinTelemetria] = await Promise.all([
       _getProyectosConDteRechazado(proyectos.map(p => p.id_proyecto)),
       _getValorCeiling(),
       _getUsoMetricsCacheMap(),
+      _getClientesSinTelemetria(),
     ]);
 
     const financeByClient = new Map();
@@ -882,6 +890,7 @@ export async function getAllScores(filter = 'activos') {
         score,
         status,
         metrics,
+        telemetriaActiva: !sinTelemetria.has(nombreCliente),
         calculatedAt: new Date(),
       };
     });
@@ -941,10 +950,14 @@ export async function getHistory(clientId, months = 6) {
  */
 export async function getStats() {
   try {
-    const [scores, cancelados] = await Promise.all([
+    const [todos, cancelados] = await Promise.all([
       getAllScores('activos'),
       getCancelledClients(),
     ]);
+    // Los clientes con backend antiguo siguen teniendo score (solo
+    // financiero), pero no entran al resumen de cartera: mezclarlos con los
+    // que sí miden uso distorsiona la distribución y el snapshot diario.
+    const scores = todos.filter(s => s.telemetriaActiva !== false);
 
     return {
       total: scores.length,
@@ -1012,6 +1025,31 @@ export async function getPortfolioHistory(days = 90) {
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────
+
+/**
+ * Clientes cuyos servidores activos tienen TODOS la telemetría apagada.
+ * Basta un servidor con telemetría para contar al cliente (ej. FISIMED, con el
+ * backend viejo apagado y el nuevo reportando). Un cliente sin servidor no
+ * aparece acá: sigue entrando al resumen como hasta ahora.
+ * @returns {Set<string>} nombre_cliente
+ */
+async function _getClientesSinTelemetria() {
+  try {
+    if (!(await _hasColumn('synapse_servidores', 'telemetria_activa'))) return new Set();
+    const rows = await db().ejecutarQuery(`
+      SELECT p.nombre_cliente
+      FROM synapse_servidores s
+      INNER JOIN proyectos p ON s.id_proyecto = p.id_proyecto
+      WHERE s.activo = 1
+      GROUP BY p.nombre_cliente
+      HAVING MAX(s.telemetria_activa) = 0
+    `, []);
+    return new Set((Array.isArray(rows) ? rows : []).map(r => r.nombre_cliente));
+  } catch (error) {
+    console.error('[healthScoreService._getClientesSinTelemetria]', error);
+    return new Set();
+  }
+}
 
 async function _hasColumn(table, column) {
   try {
