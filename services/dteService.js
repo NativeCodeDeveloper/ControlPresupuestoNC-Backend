@@ -5,6 +5,7 @@ import { pfxToPem, extraerRutCertificado } from './dte/signXml.js';
 import { buildDte, firmarDte } from './dte/dteXml.js';
 import { buildEnvioDte, firmarSetDteEnSitio } from './dte/envioDte.js';
 import * as siiClient from './dte/siiClient.js';
+import { fechaChile } from './dte/fechas.js';
 
 // Orquestador de emisión de DTE: reserva de folio (atómica), armado+firma (services/dte/*),
 // envío al SII (siiClient) y persistencia (dte_documentos). No requiere infraestructura nueva —
@@ -101,7 +102,7 @@ export async function emitirDte({ idProyecto, idPago = null, tipoDte, emisor, re
 
     try {
         const caf = await cargarCafPorId(idCaf);
-        const fechaEmision = new Date().toISOString().slice(0, 10);
+        const fechaEmision = fechaChile();
 
         const { documentoId, montos, documentoXml } = buildDte({
             tipoDte, folio, fechaEmision, fechaVencimiento, emisor, receptor, detalle, caf,

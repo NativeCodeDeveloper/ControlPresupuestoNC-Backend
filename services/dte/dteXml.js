@@ -1,5 +1,6 @@
 import { buildTed } from './ted.js';
 import { signDocumento } from './signXml.js';
+import { timestampChile } from './fechas.js';
 
 // Generación del XML del DTE completo (Encabezado + Detalle + Timbre + Firma).
 // Boleta Electrónica (39): SII "Formato Boletas Electrónicas de Ventas y Servicios" v4.00 (2023-06-01).
@@ -236,7 +237,7 @@ export function buildDte({ tipoDte, folio, fechaEmision, fechaVencimiento, emiso
     const montos = tipoDte === 39 || tipoDte === 41
         ? computeMontosBoleta(detalle)
         : computeMontosFactura(detalle, 0.19, descuentosGlobales);
-    const timestamp = new Date().toISOString().slice(0, 19);
+    const timestamp = timestampChile();
     const documentoId = `F${String(folio).padStart(10, '0')}T${tipoDte}`;
 
     const ted = buildTed({

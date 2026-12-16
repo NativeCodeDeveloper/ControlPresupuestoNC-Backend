@@ -1,4 +1,5 @@
 import { signDocumento } from './signXml.js';
+import { timestampChile } from './fechas.js';
 
 // Sobre de envío (EnvioDTE): agrupa uno o más DTE (ya firmados por dteXml.firmarDte) para
 // enviarlos al SII en un solo archivo. Referencia: Instructivo Técnico Factura Electrónica, Anexo
@@ -35,7 +36,7 @@ export function buildCaratula({ rutEmisor, rutEnvia, rutReceptor = '60803000-K',
         // '{FchResol}' is expected" en la primera prueba real (2026-07-19).
         throw new Error('buildCaratula requiere fchResol (fecha de autorización SII), incluso con nroResol=0');
     }
-    const timestamp = new Date().toISOString().slice(0, 19);
+    const timestamp = timestampChile();
     // OJO: dentro de <SubTotDTE> el tag correcto es <TpoDTE>, no <TipoDTE> (ese nombre solo es
     // correcto dentro de <IdDoc> del propio DTE) — confirmado contra el validador real del SII
     // ("Invalid content... One of '{TpoDTE}' is expected", 2026-07-19).

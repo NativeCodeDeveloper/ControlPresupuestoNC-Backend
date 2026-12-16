@@ -44,6 +44,7 @@ import { buildDte, buildYFirmarDte, firmarDte, computeMontosBoleta, computeMonto
 import { buildCaratula, buildEnvioDte, firmarSetDteEnSitio } from './envioDte.js';
 import { generarTimbrePdf417 } from './pdf417.js';
 import { parseUploadResponse, xmlComoBytesIso88591 } from './siiClient.js';
+import { timestampChile, fechaChile } from './fechas.js';
 
 // Genera un certificado autofirmado + llave, empaquetado como .pfx en memoria, para probar los
 // flujos de firma sin depender del certificado real del usuario.
@@ -601,6 +602,17 @@ console.log('\n[10] Regresión — bytes ISO-8859-1 reales al enviar (bug real: 
         lanzaConCaracterFueraDeRango = true;
     }
     check('lanza error explícito si el XML tiene un carácter fuera del rango ISO-8859-1 (en vez de truncarlo en silencio)', lanzaConCaracterFueraDeRango);
+}
+
+// ── 11. Fechas en hora de Chile (TmstFirma, TSTED, TmstFirmaEnv, FchEmis) ──
+console.log('\n[11] Fechas en hora de Chile, no UTC');
+{
+    check('timestamp de verano (UTC-3): 02:30Z del 16-12 es 23:30 del 15-12',
+        timestampChile(new Date('2026-12-16T02:30:00Z')) === '2026-12-15T23:30:00');
+    check('timestamp de invierno (UTC-4): 12:00Z del 01-07 es 08:00',
+        timestampChile(new Date('2026-07-01T12:00:00Z')) === '2026-07-01T08:00:00');
+    check('FchEmis usa la fecha chilena, no la UTC', fechaChile(new Date('2026-12-16T02:30:00Z')) === '2026-12-15');
+    check('formato de 19 caracteres sin zona ni milisegundos', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(timestampChile()));
 }
 
 console.log(`\n${failed === 0 ? '✅ Todas las verificaciones pasaron.' : `❌ ${failed} verificación(es) fallaron.`}\n`);
