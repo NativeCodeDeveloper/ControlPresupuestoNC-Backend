@@ -43,7 +43,7 @@ import { pfxToPem, signDocumento } from './signXml.js';
 import { buildDte, buildYFirmarDte, firmarDte, validarDatosDte, DatosDteInvalidosError, rutValido, computeMontosBoleta, computeMontosFactura } from './dteXml.js';
 import { buildCaratula, buildEnvioDte, firmarSetDteEnSitio } from './envioDte.js';
 import { generarTimbrePdf417 } from './pdf417.js';
-import { parseUploadResponse, xmlComoBytesIso88591, interpretarEstadoEnvio } from './siiClient.js';
+import { parseUploadResponse, xmlComoBytesIso88591, interpretarEstadoEnvio, contadoresEstadoEnvio } from './siiClient.js';
 import { timestampChile, fechaChile } from './fechas.js';
 import { SET_BASICO_5239166, RECEPTOR_SET, armarDocumentosSet } from './setPruebas.js';
 import { validarEnvioDte } from './validarXsd.js';
@@ -684,6 +684,13 @@ console.log('\n[13] Estado del envío: EPR no significa aceptado');
     check('estados intermedios (REC, SOK, FOK) siguen como enviado', ['REC', 'SOK', 'FOK'].every((e) => interpretarEstadoEnvio({ estado: e }) === 'enviado'));
     check('RFR (error de firma del envío) queda rechazado', interpretarEstadoEnvio({ estado: 'RFR' }) === 'rechazado');
     check('un error de consulta (-11) no cierra el documento', interpretarEstadoEnvio({ estado: '-11' }) === 'enviado');
+    // Respuesta real del Set Básico (Track 0266209814): un bloque de contadores por tipo de documento.
+    const respuestaSet = '<SII:RESP_BODY><TIPO_DOCTO>33</TIPO_DOCTO><INFORMADOS>4</INFORMADOS><ACEPTADOS>4</ACEPTADOS><RECHAZADOS>0</RECHAZADOS><REPAROS>0</REPAROS>' +
+        '<TIPO_DOCTO>56</TIPO_DOCTO><INFORMADOS>1</INFORMADOS><ACEPTADOS>1</ACEPTADOS><RECHAZADOS>0</RECHAZADOS><REPAROS>0</REPAROS>' +
+        '<TIPO_DOCTO>61</TIPO_DOCTO><INFORMADOS>3</INFORMADOS><ACEPTADOS>2</ACEPTADOS><RECHAZADOS>1</RECHAZADOS><REPAROS>0</REPAROS></SII:RESP_BODY>';
+    const c = contadoresEstadoEnvio(respuestaSet);
+    check('los contadores suman todos los tipos del envío (no solo el primero)', c.informados === 8 && c.aceptados === 7 && c.rechazados === 1, JSON.stringify(c));
+    check('un rechazo en un tipo que no es el primero deja el envío rechazado', interpretarEstadoEnvio({ estado: 'EPR', ...c }) === 'rechazado');
 }
 
 // ── 14. Set Básico 5239166 completo: 8 documentos en un sobre, validado contra el XSD oficial ──

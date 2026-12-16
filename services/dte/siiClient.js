@@ -272,6 +272,20 @@ export async function consultarEstadoDte({ rutConsultante, dvConsultante, rutCom
 }
 
 /**
+ * Contadores de documentos de una respuesta de QueryEstUp. Un envío con varios tipos de documento
+ * trae un bloque por tipo (<TIPO_DOCTO>33</TIPO_DOCTO><INFORMADOS>…, luego 56, 61…): se suman todos.
+ * @param {string} xml
+ * @returns {{ informados: number|null, aceptados: number|null, rechazados: number|null, reparos: number|null }}
+ */
+export function contadoresEstadoEnvio(xml) {
+    const sumar = (tag) => {
+        const valores = [...xml.matchAll(new RegExp(`<(?:[\\w.-]+:)?${tag}>\\s*(\\d+)\\s*<`, 'g'))].map((m) => Number(m[1]));
+        return valores.length ? valores.reduce((total, n) => total + n, 0) : null;
+    };
+    return { informados: sumar('INFORMADOS'), aceptados: sumar('ACEPTADOS'), rechazados: sumar('RECHAZADOS'), reparos: sumar('REPAROS') };
+}
+
+/**
  * Consulta el estado de un envío por su Track ID (QueryEstUp.jws). Devuelve el estado del envío
  * y los contadores por documento; el motivo de cada rechazo solo viene en el correo de resultado
  * (ver `reenviarCorreoResultado`).
@@ -292,17 +306,10 @@ export async function consultarEstadoEnvio({ trackId, rutCompania, dvCompania, t
         `</getEstUp>`;
     const soapResponse = await soapCall(url, body, '');
     const returnXml = decodeXmlEntities(extractTag(soapResponse, 'getEstUpReturn') || '');
-    const contador = (tag) => {
-        const valor = extractTag(returnXml, tag);
-        return valor === null ? null : Number(valor);
-    };
     return {
         estado: extractTag(returnXml, 'ESTADO'),
         glosa: extractTag(returnXml, 'GLOSA') || extractTag(returnXml, 'ESTADO_MSG'),
-        informados: contador('INFORMADOS'),
-        aceptados: contador('ACEPTADOS'),
-        rechazados: contador('RECHAZADOS'),
-        reparos: contador('REPAROS'),
+        ...contadoresEstadoEnvio(returnXml),
         raw: returnXml,
     };
 }

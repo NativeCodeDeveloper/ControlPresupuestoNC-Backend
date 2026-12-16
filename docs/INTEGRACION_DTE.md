@@ -778,6 +778,10 @@ debe mostrar los descuentos.
 | 5239166-7 | NC 61 | Ref. factura caso 3, CodRef 1 "ANULA FACTURA" (copia completa) |
 | 5239166-8 | ND 56 | Ref. NC caso 5, CodRef 1 "ANULA NOTA DE CREDITO ELECTRONICA" (sin montos) |
 
+**RESULTADO (2026-12-16 01:22): SET BÁSICO APROBADO — Track ID `0266209814`, EPR, 8/8 aceptados
+(33: 4/4, 56: 1/1, 61: 3/3), 0 rechazos, 0 reparos.** Folios: 33 #4–7, 61 #2–4, 56 #1 (folios 33
+#1–3 anulados en el SII). Siguiente: Declarar Avance de la Postulación + Libros de Ventas/Compras.
+
 **Libro de Ventas (5239167):** construirlo con los documentos del Set Básico.
 
 **Libro de Compras (5239168)** — período igual al de ventas; Tipo de Operación COMPRA, ESPECIAL,
