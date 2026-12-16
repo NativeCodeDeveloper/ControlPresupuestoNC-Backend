@@ -86,17 +86,20 @@ async function reservarFolio(conn, tipoDte, ambiente) {
  * @param {Object} params
  * @param {number} params.idProyecto
  * @param {number} [params.idPago]
- * @param {33|39} params.tipoDte
+ * @param {33|39|56|61} params.tipoDte
  * @param {Object} params.emisor - { rut, razonSocial, giro, direccion, comuna, acteco }
  * @param {Object} params.receptor - { rut, nombre, giro, direccion, comuna }
  * @param {Array}  params.detalle
+ * @param {Array}  [params.referencias] - ver dteXml.buildReferencia. Obligatoria en NC/ND; en el
+ *   Set de Pruebas la primera es { tpoDocRef: 'SET', folioRef: 0, razonRef: 'CASO 4959502-1' }.
+ * @param {Array}  [params.descuentosGlobales] - ver dteXml.computeMontosFactura
  * @param {string} [params.fechaVencimiento]
  * @param {'certificacion'|'produccion'} [params.ambiente]
  * @param {string} [params.emitidoPor] - id de usuario Clerk
  */
-export async function emitirDte({ idProyecto, idPago = null, tipoDte, emisor, receptor, detalle, fechaVencimiento, ambiente = 'certificacion', emitidoPor = null }) {
+export async function emitirDte({ idProyecto, idPago = null, tipoDte, emisor, receptor, detalle, referencias = [], descuentosGlobales = [], fechaVencimiento, ambiente = 'certificacion', emitidoPor = null }) {
     // Validar antes de reservar: un folio reservado no se puede reutilizar aunque el envío falle.
-    validarDatosDte({ tipoDte, emisor, receptor, detalle });
+    validarDatosDte({ tipoDte, emisor, receptor, detalle, referencias });
 
     const db = DataBase.getInstance();
     const pemData = cargarCertificado();
@@ -108,7 +111,7 @@ export async function emitirDte({ idProyecto, idPago = null, tipoDte, emisor, re
         const fechaEmision = fechaChile();
 
         const { documentoId, montos, documentoXml } = buildDte({
-            tipoDte, folio, fechaEmision, fechaVencimiento, emisor, receptor, detalle, caf,
+            tipoDte, folio, fechaEmision, fechaVencimiento, emisor, receptor, detalle, referencias, descuentosGlobales, caf,
         });
 
         const { rut: rutEmisorSinDv, dv: dvEmisor } = splitRut(emisor.rut);
