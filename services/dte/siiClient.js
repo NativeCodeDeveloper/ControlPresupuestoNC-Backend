@@ -1,11 +1,10 @@
 import { signWholeDocument } from './signXml.js';
 
-// Cliente contra los webservices del SII para autenticación (semilla/token) y envío de DTE.
-// IMPORTANTE: getSemilla/obtenerToken están basados en el WSDL público confirmado en esta sesión
-// (maullin.sii.cl/DTEWS/CrSeed.jws, GetTokenFromSeed.jws). enviarSetDte está basado en el "Manual
-// Desarrollador Externo — Envío Automático DTE" (OI2003_UPDTE_MDE) del propio SII. Ninguno se ha
-// probado todavía contra el SII real (falta CAF) — probar con datos sintéticos antes de gastar
-// folios reales del Set de Pruebas.
+// Cliente de los webservices del SII para factura electrónica (no Boleta, que usa API REST):
+//   - Autenticación: CrSeed.jws (semilla) + GetTokenFromSeed.jws (token).
+//   - Envío: POST multipart a /cgi_dte/UPL/DTEUpload (manual OI2003_UPDTE_MDE).
+//   - Estado: QueryEstUp.jws (contadores del envío) y wsDTECorreo (reenvío del correo de resultado).
+// Todo probado contra maullin.sii.cl (certificación). Ver docs/INTEGRACION_DTE.md §4.1.
 
 const SII_HOSTS = {
     certificacion: 'maullin.sii.cl',
@@ -181,26 +180,16 @@ export async function enviarSetDte({ envioXmlFirmado, rutEnvia, dvEnvia, rutComp
     form.append('dvSender', dvEnvia);
     form.append('rutCompany', rutCompania);
     form.append('dvCompany', dvCompania);
-    // El sobre declara `<?xml ... encoding="ISO-8859-1"?>` (Anexo 3.3.1) -- pero `new
-    // Blob([string])` codifica cualquier string JS como UTF-8 sin importar lo que diga el
-    // prólogo. Si el contenido tiene tildes/ñ (nombres, giros, comunas chilenas -- inevitable en
-    // datos reales), el SII decodifica esos bytes UTF-8 como si fueran ISO-8859-1 y obtiene texto
-    // corrupto ("Cajón" -> "CajÃ³n"), lo que hace que su digest recalculado nunca coincida con el
-    // que firmamos -- causaba "Rechazado por Error en Firma" pese a que la firma es válida sobre
-    // el contenido real (confirmado 2026-07-19). Hay que convertir explícitamente a bytes
-    // ISO-8859-1 antes de enviar, para que coincidan con el encoding declarado.
+    // Bytes ISO-8859-1 reales, como declara el prólogo: `new Blob([string])` codificaría en UTF-8
+    // y las tildes/ñ llegarían corruptas al SII, rompiendo la firma (bug #9, INTEGRACION_DTE.md).
     form.append('archivo', new Blob([xmlComoBytesIso88591(envioXmlFirmado)], { type: 'text/xml' }), 'EnvioDTE.xml');
 
     const res = await fetch(url, {
         method: 'POST',
         headers: {
             Cookie: `TOKEN=${token}`,
-            // El User-Agent DEBE incluir "PROG 1.0" para que el SII responda con el XML
-            // estructurado (<RECEPCIONDTE><STATUS>/<TRACKID>) en vez de la página HTML genérica
-            // para navegadores -- documentado en el Manual Desarrollador Externo "Envío
-            // Automático DTE" (OI2003_UPDTE_MDE), Figura 2.3. Confirmado que sin este header
-            // siempre se recibe HTML sin STATUS ni TRACKID, sin importar si el documento es
-            // válido (2026-07-19).
+            // "PROG 1.0" en el User-Agent hace que el SII responda XML (STATUS/TRACKID) en vez
+            // de la página HTML para navegadores (manual OI2003_UPDTE_MDE, figura 2.3).
             'User-Agent': 'Mozilla/4.0 (compatible; PROG 1.0; Windows NT 5.0)',
         },
         body: form,
@@ -211,10 +200,9 @@ export async function enviarSetDte({ envioXmlFirmado, rutEnvia, dvEnvia, rutComp
 }
 
 /**
- * Consulta el estado de un envío por su Track ID.
- * NOTA: endpoint/operación (QueryEstUp.jws) documentado extensamente en guías públicas de
- * integración DTE, pero no confirmado contra un WSDL propio en esta sesión — verificar formato
- * exacto de respuesta en la primera prueba real.
+ * Consulta el estado de un envío por su Track ID (QueryEstUp.jws). Devuelve el estado del envío
+ * y los contadores por documento; el motivo de cada rechazo solo viene en el correo de resultado
+ * (ver `reenviarCorreoResultado`).
  * @param {Object} params
  * @param {string} params.trackId
  * @param {string} params.rutCompania

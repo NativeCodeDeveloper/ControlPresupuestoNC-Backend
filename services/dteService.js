@@ -123,16 +123,8 @@ export async function emitirDte({ idProyecto, idPago = null, tipoDte, emisor, re
         // El DTE se firma suelto y el SetDTE en sitio -- ver dteXml.firmarDte (bug DTE-3-505).
         const documentos = [{ dteXmlFirmado: firmarDte({ documentoId, documentoXml }, pemData), tipoDte }];
         const envioId = `SetDoc${documentoId}`;
-        // NroResol=0 es OBLIGATORIO en ambiente de Certificación -- confirmado textualmente en el
-        // manual oficial del SII ("MANUAL PARA EMPRESAS USUARIAS AMBIENTE DE CERTIFICACIÓN FACTURA
-        // ELECTRONICA"): "Numero Resolución: 0 (Valor fijo en Ambiente de Certificación)". La
-        // Resolución real del contribuyente (para NATIVECODE SPA, N°99 del 21-10-2014) todavía NO
-        // aplica durante la certificación -- el SII recién la emite/reconoce cuando el postulante
-        // aprueba todas las pruebas y declara cumplimiento. Usar NroResol=99 en Certificación
-        // (bug real, 2026-07-19) causaba "RCT - Rechazado por Error en Carátula" una vez resuelto
-        // el bug de firma anterior (encoding ISO-8859-1). FchResol sí puede ser cualquier fecha
-        // válida ("variable particular para cada empresa" según el mismo manual) -- se usa la del
-        // CAF por simplicidad.
+        // NroResol es 0 fijo en certificación (manual del SII); usar la Resolución real ahí da
+        // "RCT - Error en Carátula" (bug #10). En producción va la Resolución de la empresa.
         const usarResolucionProduccion = ambiente === 'produccion' && process.env.DTE_NRO_RESOLUCION !== undefined;
         const { envioXmlSinFirmar } = buildEnvioDte({
             rutEmisor: emisor.rut,

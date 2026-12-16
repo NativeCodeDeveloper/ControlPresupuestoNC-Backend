@@ -103,17 +103,9 @@ export function signDocumento(xmlString, pemData, referenceId, options = {}) {
         },
     });
 
-    // El único Transform declarado debe ser C14N, NO enveloped-signature -- confirmado contra el
-    // "DTE de ejemplo" oficial del SII (manual_certificacion.pdf, Anexo 5.1): en ese ejemplo
-    // <Signature> va como HERMANO de <Documento> (dentro de <DTE>, pero fuera de él) -- igual que
-    // ya lo arma este código -- así que el contenido referenciado nunca contiene la firma y no
-    // hace falta "envelope-strip" (enveloped-signature). Usar enveloped-signature aquí no aplica
-    // realmente (no hay nada que remover) y además NO canonicaliza de verdad -- xml-crypto solo
-    // aplica canonicalización real cuando el transform declarado es un algoritmo de
-    // canonicalización (C14N/EXC-C14N), no con enveloped-signature -- causaba digests que nunca
-    // coincidían con la verificación real del SII ("Rechazado por Error en Firma", 2026-07-19).
-    // El schema del SII exige igualmente un único <Transform> (confirmado con el validador real),
-    // que coincide exactamente con lo que pide el ejemplo oficial: un solo Transform, C14N.
+    // Un único Transform C14N (el schema del SII admite máximo uno). No enveloped-signature: la
+    // <Signature> va como hermana del elemento firmado, nunca dentro, y xml-crypto solo
+    // canonicaliza de verdad cuando el Transform es C14N (bug #5, INTEGRACION_DTE.md).
     sig.addReference({
         xpath: `//*[@ID='${referenceId}']`,
         transforms: [C14N],

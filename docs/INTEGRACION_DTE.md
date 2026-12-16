@@ -486,6 +486,30 @@ lo inserta tal cual y `firmarSetDteEnSitio()` firma solo el SetDTE en sitio. Reg
 §9 (verifica cada DTE extraído del sobre y que el método viejo falle). Prueba Tipo B: misma Factura
 CASO-1 con el folio 2 del CAF id=7 (`emitir_factura_dte_suelto.js`, desechable).
 
+**CONFIRMADO (2026-12-16):** folio 2 perdido por un corte de socket del SII (sin Track ID); folio 3,
+Track ID `0266201278`, **sin error de firma**: el correo de resultado solo trae `HED-3-845` (sin
+DirRecep), `HED-3-846` (sin CmnaRecep) y el reparo `HED-1-844` (sin GiroRecep), datos que faltaban
+en el script. El bug #11 era la causa real del DTE-3-505.
+
+**Cambios posteriores (2026-12-16):**
+- `validarDatosDte()` (dteXml.js) corre en `emitirDte` **antes** de reservar folio: emisor (RUT,
+  razón social, giro, dirección, comuna; Acteco en factura/notas), receptor completo en
+  33/34/43/46/52/56/61, y referencia obligatoria en NC/ND. El controller responde 400 con
+  `faltantes`. verify.js §11.
+- Fechas en hora de Chile (`fechas.js`): TmstFirma, TSTED, TmstFirmaEnv y FchEmis iban en UTC.
+  verify.js §12.
+- El cron interpreta `EPR` por los contadores (ACEPTADOS/RECHAZADOS/REPAROS) en vez de marcar todo
+  como "observado" (`siiClient.interpretarEstadoEnvio`). verify.js §13.
+- `POST /api/dte/documentos/:id/reenviar-correo` (WS `wsDTECorreo.reenvioCorreo`): el SII reenvía
+  al e-mail Contacto SII el correo con el motivo de rechazo por documento. **Ese correo es la única
+  fuente del detalle** (QueryEstUp solo trae contadores). En el portal: Ambiente de certificación →
+  "Consulta Estado de un Envío" (`https://maullin.sii.cl/cgi_dte/UPL/DTEauth?3`).
+- `emitirDte` acepta `referencias` y `descuentosGlobales` (NC/ND y referencia `SET`/`CASO` del Set
+  de Pruebas: primera línea `TpoDocRef=SET`, `RazonRef="CASO xxxxx-x"`, las reales desde la 2).
+- Investigación completa con fuentes: `reports/Integración DTE SII motor propio.md` (raíz del repo
+  de NativeCode_Finance).
+
+
 ### 4.2 Fase 2 — Backend (persistencia + orquestación) — COMPLETO
 
 Tablas creadas en producción (`sql/2026-07-18_dte_documentos.sql`, ya ejecutada): `dte_documentos`,
