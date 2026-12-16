@@ -246,7 +246,7 @@ export async function consultarEstadoEnvio({ trackId, rutCompania, dvCompania, t
  * @param {string} params.dvCompania
  * @param {string} params.token
  * @param {'certificacion'|'produccion'} [params.ambiente]
- * @returns {Promise<{ respuesta: string }>} texto devuelto por el SII
+ * @returns {Promise<{ ok: boolean, estado: string|null, raw: string }>} ESTADO 0 = reenvío aceptado
  */
 export async function reenviarCorreoResultado({ trackId, rutCompania, dvCompania, token, ambiente = 'certificacion' }) {
     const url = `https://${SII_HOSTS[ambiente]}/DTEWS/services/wsDTECorreo`;
@@ -256,7 +256,9 @@ export async function reenviarCorreoResultado({ trackId, rutCompania, dvCompania
         `<DvEmpresa>${dvCompania}</DvEmpresa><TrackId>${trackId}</TrackId>` +
         `</reenvioCorreo>`;
     const soapResponse = await soapCall(url, body, '');
-    return { respuesta: decodeXmlEntities(extractTag(soapResponse, 'reenvioCorreoReturn') || '') };
+    const raw = decodeXmlEntities(extractTag(soapResponse, 'reenvioCorreoReturn') || '');
+    const estado = extractTag(raw, 'ESTADO');
+    return { ok: estado === '0', estado, raw };
 }
 
 // Estados intermedios del envío (todavía en revisión): REC recibido, SOK schema OK, CRT
