@@ -121,11 +121,10 @@ export function signDocumento(xmlString, pemData, referenceId, options = {}) {
     });
 
     // `options.location` permite insertar la <Signature> junto al elemento referenciado en vez
-    // de al final del documento raíz (default de xml-crypto) -- necesario para firmar "en sitio"
-    // dentro de un árbol ya ensamblado (ver envioDte.js buildYFirmarEnvioDteEnSitio): firmar
-    // ANTES de insertar en el contexto final rompía la firma, porque tanto el digest de la
-    // Referencia como el propio SignedInfo son sensibles a namespaces heredados de ancestros que
-    // todavía no existían al momento de firmar (confirmado 2026-07-19, ver verify.js §4).
+    // de al final del documento raíz (default de xml-crypto) -- necesario para firmar el SetDTE
+    // "en sitio" dentro del sobre ya ensamblado (ver envioDte.js firmarSetDteEnSitio): tanto el
+    // digest de la Referencia como el SignedInfo son sensibles a los namespaces heredados de los
+    // ancestros, así que hay que firmar en el mismo contexto en que el SII va a verificar.
     sig.computeSignature(xmlString, {
         location: options.location || { reference: '/*', action: 'append' },
     });

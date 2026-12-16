@@ -472,6 +472,20 @@ paso recomendado**: escalar a Mesa de Ayuda del SII con esta evidencia específi
 precisa que la anterior (Track ID `0253169338`, código exacto `DTE-3-505`, y la prueba de que
 ambas firmas son válidas) — no seguir pidiendo CAF nuevos para seguir probando a ciegas.
 
+**Bug real #11 (2026-12-15) — causa de DTE-3-505: el Documento se firmaba "en sitio" dentro del
+sobre.** Mesa de Ayuda nunca respondió. El SII valida la firma del `<SetDTE>` con el sobre completo,
+pero la de cada DTE la valida con el DTE **extraído solo** (`<DTE xmlns="http://www.sii.cl/SiiDte">`,
+sin el `xmlns:xsi` que declara `<EnvioDTE>`). Con C14N inclusivo, firmar el `<Documento>` dentro del
+sobre metía ese `xmlns:xsi` heredado en el digest y en el SignedInfo: la firma verificaba contra el
+sobre completo (por eso nuestras verificaciones locales daban válido) pero no contra el DTE suelto.
+Reproducido offline: el mismo sobre del flujo viejo da `true` verificado en el sobre y `false` con el
+DTE extraído. La conclusión del bug #6 ("firmar aislado y reinsertar no sirve") era correcta para el
+SetDTE pero no para el Documento: salió de pruebas contaminadas por el bug #9 (encoding), donde todo
+fallaba igual. **Arreglo:** `dteXml.firmarDte()` firma el `<DTE>` suelto, `envioDte.buildEnvioDte()`
+lo inserta tal cual y `firmarSetDteEnSitio()` firma solo el SetDTE en sitio. Regresión en `verify.js`
+§9 (verifica cada DTE extraído del sobre y que el método viejo falle). Prueba Tipo B: misma Factura
+CASO-1 con el folio 2 del CAF id=7 (`emitir_factura_dte_suelto.js`, desechable).
+
 ### 4.2 Fase 2 — Backend (persistencia + orquestación) — COMPLETO
 
 Tablas creadas en producción (`sql/2026-07-18_dte_documentos.sql`, ya ejecutada): `dte_documentos`,

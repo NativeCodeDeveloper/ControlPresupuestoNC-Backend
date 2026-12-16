@@ -2,8 +2,8 @@ import fs from 'fs';
 import DataBase from '../config/Database.js';
 import { parseCaf } from './dte/ted.js';
 import { pfxToPem, extraerRutCertificado } from './dte/signXml.js';
-import { buildDte } from './dte/dteXml.js';
-import { buildEnvioDteSinFirmar, firmarEnvioDteEnSitio } from './dte/envioDte.js';
+import { buildDte, firmarDte } from './dte/dteXml.js';
+import { buildEnvioDte, firmarSetDteEnSitio } from './dte/envioDte.js';
 import * as siiClient from './dte/siiClient.js';
 
 // Orquestador de emisión de DTE: reserva de folio (atómica), armado+firma (services/dte/*),
@@ -77,9 +77,9 @@ async function reservarFolio(conn, tipoDte, ambiente) {
 }
 
 /**
- * Emite un DTE completo: reserva folio, arma el Documento y el sobre EnvioDTE sin firmar, firma
- * "en sitio" (Documento y luego SetDTE, ya ensamblados en su posición final -- ver
- * envioDte.js firmarEnvioDteEnSitio), lo envía al SII, y persiste el resultado (éxito o error) en
+ * Emite un DTE completo: reserva folio, arma y firma el DTE suelto (dteXml.firmarDte), lo mete
+ * en el sobre EnvioDTE y firma el SetDTE en sitio (envioDte.firmarSetDteEnSitio), lo envía al
+ * SII, y persiste el resultado (éxito o error) en
  * dte_documentos (`xml_firmado` guarda el sobre EnvioDTE completo, no solo el Documento).
  *
  * @param {Object} params
@@ -112,7 +112,8 @@ export async function emitirDte({ idProyecto, idPago = null, tipoDte, emisor, re
         // el de la empresa emisora — pueden ser personas distintas (representante autorizado).
         const { rut: rutEnviaSinDv, dv: dvEnvia } = splitRut(extraerRutCertificado(pemData.certificate));
 
-        const documentos = [{ documentoId, documentoXml, tipoDte }];
+        // El DTE se firma suelto y el SetDTE en sitio -- ver dteXml.firmarDte (bug DTE-3-505).
+        const documentos = [{ dteXmlFirmado: firmarDte({ documentoId, documentoXml }, pemData), tipoDte }];
         const envioId = `SetDoc${documentoId}`;
         // NroResol=0 es OBLIGATORIO en ambiente de Certificación -- confirmado textualmente en el
         // manual oficial del SII ("MANUAL PARA EMPRESAS USUARIAS AMBIENTE DE CERTIFICACIÓN FACTURA
@@ -125,7 +126,7 @@ export async function emitirDte({ idProyecto, idPago = null, tipoDte, emisor, re
         // válida ("variable particular para cada empresa" según el mismo manual) -- se usa la del
         // CAF por simplicidad.
         const usarResolucionProduccion = ambiente === 'produccion' && process.env.DTE_NRO_RESOLUCION !== undefined;
-        const { envioXmlSinFirmar } = buildEnvioDteSinFirmar({
+        const { envioXmlSinFirmar } = buildEnvioDte({
             rutEmisor: emisor.rut,
             rutEnvia: `${rutEnviaSinDv}-${dvEnvia}`,
             fchResol: usarResolucionProduccion ? process.env.DTE_FCH_RESOLUCION : caf.fechaAutorizacion,
@@ -133,10 +134,7 @@ export async function emitirDte({ idProyecto, idPago = null, tipoDte, emisor, re
             documentos,
             envioId,
         });
-        // Firmar "en sitio" (Documento y luego SetDTE, ya insertados en su posición final dentro
-        // del sobre completo) -- ver envioDte.js firmarEnvioDteEnSitio para el porqué: firmar
-        // antes de ensamblar el sobre invalidaba la firma contra el SII real (2026-07-19).
-        const envioFirmado = firmarEnvioDteEnSitio(envioXmlSinFirmar, documentos, envioId, pemData);
+        const envioFirmado = firmarSetDteEnSitio(envioXmlSinFirmar, envioId, pemData);
 
         const token = await siiClient.obtenerToken(pemData, ambiente);
         const resultadoEnvio = await siiClient.enviarSetDte({

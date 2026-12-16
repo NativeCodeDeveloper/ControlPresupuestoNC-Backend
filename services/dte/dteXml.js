@@ -195,9 +195,8 @@ function buildReferencia(referencias) {
 
 /**
  * Arma (sin firmar) el contenido de <Documento>: Encabezado + Detalle + Timbre Electrónico (TED,
- * ver ted.js) + TmstFirma. Separado de la firma porque el sobre EnvioDTE debe firmarse "en sitio"
- * -- una vez que el Documento ya está en su posición final dentro de <DTE><EnvioDTE>...</EnvioDTE>
- * -- y no antes (ver envioDte.js `buildYFirmarEnvioDteEnSitio` para el porqué).
+ * ver ted.js) + TmstFirma. Se firma después con `firmarDte()`, dentro de su propio <DTE> suelto
+ * (no dentro del sobre EnvioDTE) -- ver `firmarDte` para el porqué.
  *
  * @param {Object} params
  * @param {33|39} params.tipoDte
@@ -256,9 +255,8 @@ export function buildDte({ tipoDte, folio, fechaEmision, fechaVencimiento, emiso
     const dscRcGlobalXml = buildDscRcGlobal(descuentosGlobales);
     const referenciaXml = buildReferencia(referencias);
 
-    // xmlns declarado directamente aquí (no solo en el <DTE> que lo envuelve) -- necesario para
-    // que la firma sea válida sin importar en qué contexto termine insertado este Documento (ver
-    // envioDte.js buildYFirmarEnvioDteEnSitio y verify.js §4).
+    // xmlns declarado directamente aquí (no solo en el <DTE> que lo envuelve) -- el elemento
+    // referenciado por la firma debe declarar su propio namespace (ver verify.js §4).
     const documentoXml =
         `<Documento xmlns="http://www.sii.cl/SiiDte" ID="${documentoId}">\n` +
         encabezado +
@@ -273,12 +271,34 @@ export function buildDte({ tipoDte, folio, fechaEmision, fechaVencimiento, emiso
 }
 
 /**
- * Arma y firma un DTE completo standalone: envuelve `buildDte()` en `<DTE>...</DTE>` y firma
- * inmediatamente (root = <DTE>). Usar `buildDte()` + `buildYFirmarEnvioDteEnSitio()` en su lugar
- * cuando el documento se va a insertar dentro de un sobre EnvioDTE con más atributos/namespaces
- * (xsi:schemaLocation, etc.) -- firmar antes de insertar en el contexto final invalida la firma
- * (confirmado 2026-07-19, ver verify.js §4). Esta función solo sirve para pruebas offline o para
- * inspeccionar un DTE de forma aislada.
+ * Firma un <Documento> (resultado de `buildDte()`) dentro de su propio `<DTE>` SUELTO, sin el
+ * sobre EnvioDTE alrededor, y devuelve el `<DTE>` firmado sin prólogo `<?xml?>`, listo para
+ * insertarlo tal cual en el sobre (ver envioDte.js `buildEnvioDte`).
+ *
+ * Por qué suelto y no "en sitio" dentro del sobre (bug real DTE-3-505 "Firma DTE Incorrecta",
+ * 2026-07-19, confirmado offline 2026-12-15 en verify.js §9): el SII valida la firma del SetDTE
+ * con el sobre completo, pero la de cada DTE la valida con el DTE extraído solo, como
+ * `<DTE xmlns="http://www.sii.cl/SiiDte">`, sin el `xmlns:xsi` que declara <EnvioDTE>. Con C14N
+ * inclusivo, firmar el Documento dentro del sobre mete ese `xmlns:xsi` heredado en el digest y en
+ * el SignedInfo, así que la firma era válida en el sobre pero inválida para el SII. Firmando el
+ * DTE suelto, el contexto al firmar es el mismo con que el SII lo verifica.
+ *
+ * @param {{ documentoId: string, documentoXml: string }} documento
+ * @param {{ certPem: string, privateKeyPem: string, certificate: import('node-forge').pki.Certificate }} pemData
+ * @returns {string} el <DTE> firmado, sin prólogo
+ */
+export function firmarDte({ documentoId, documentoXml }, pemData) {
+    const dteXml =
+        `<DTE xmlns="http://www.sii.cl/SiiDte" version="1.0">\n` +
+        documentoXml +
+        `\n</DTE>`;
+    return signDocumento(dteXml, pemData, documentoId);
+}
+
+/**
+ * Arma y firma un DTE completo standalone (`buildDte()` + `firmarDte()`), con su propio prólogo
+ * `<?xml?>` -- para pruebas offline o para inspeccionar/guardar un DTE de forma aislada. Para
+ * meterlo en un sobre EnvioDTE usar `firmarDte()` directo (sin prólogo).
  *
  * @param {Object} params - mismos que `buildDte`
  * @param {{ certPem: string, privateKeyPem: string, certificate: import('node-forge').pki.Certificate }} params.pemData
@@ -286,11 +306,8 @@ export function buildDte({ tipoDte, folio, fechaEmision, fechaVencimiento, emiso
  */
 export function buildYFirmarDte(params) {
     const { documentoId, montos, documentoXml } = buildDte(params);
-    const dteXml =
+    const dteXmlFirmado =
         `<?xml version="1.0" encoding="ISO-8859-1"?>\n` +
-        `<DTE xmlns="http://www.sii.cl/SiiDte" version="1.0">\n` +
-        documentoXml +
-        `\n</DTE>`;
-    const dteXmlFirmado = signDocumento(dteXml, params.pemData, documentoId);
+        firmarDte({ documentoId, documentoXml }, params.pemData);
     return { documentoId, montos, dteXmlFirmado };
 }

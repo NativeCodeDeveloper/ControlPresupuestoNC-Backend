@@ -27,17 +27,21 @@
  *    b) dentro de `<SubTotDTE>` el tag correcto es `<TpoDTE>`, no `<TipoDTE>` (ese nombre solo es
  *       correcto dentro de `<IdDoc>` del propio DTE).
  *    c) cada DTE trae su propio prólogo `<?xml ...?>`, que no puede quedar anidado dentro del
- *       sobre `<EnvioDTE>` — `buildYFirmarEnvioDte` ahora lo quita antes de insertarlo.
+ *       sobre `<EnvioDTE>` — `buildEnvioDte` lo quita antes de insertarlo.
+ *    d) DTE-3-505 "Firma DTE Incorrecta": el SII verifica la firma de cada DTE con el DTE
+ *       extraído solo (sin el `xmlns:xsi` de <EnvioDTE>). Se verifica cada DTE sacado del sobre y
+ *       re-serializado aparte, y que la firma "en sitio" del Documento (el bug) falla así.
+ * 10. Regresión — bytes ISO-8859-1 reales al enviar (tildes/ñ).
  */
 import crypto from 'crypto';
 import forge from 'node-forge';
 import { SignedXml } from 'xml-crypto';
-import { DOMParser } from '@xmldom/xmldom';
+import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import xpath from 'xpath';
 import { canonicalizeSiiTed, buildTedDatos, signTed, verifyTed, escapeTedText } from './ted.js';
 import { pfxToPem, signDocumento } from './signXml.js';
-import { buildDte, buildYFirmarDte, computeMontosBoleta, computeMontosFactura } from './dteXml.js';
-import { buildCaratula, buildEnvioDteSinFirmar, firmarEnvioDteEnSitio } from './envioDte.js';
+import { buildDte, buildYFirmarDte, firmarDte, computeMontosBoleta, computeMontosFactura } from './dteXml.js';
+import { buildCaratula, buildEnvioDte, firmarSetDteEnSitio } from './envioDte.js';
 import { generarTimbrePdf417 } from './pdf417.js';
 import { parseUploadResponse, xmlComoBytesIso88591 } from './siiClient.js';
 
@@ -239,13 +243,13 @@ console.log('\n[4] Firma XMLDSig del DTE completo (round-trip, certificado autof
     //    exige -- STATUS 7 "Invalid Schema Name" sin él) invalida tanto el digest de la
     //    Referencia como el propio <SignedInfo>, con C14N normal o exclusivo: no hay forma de
     //    firmar aislado y reinsertar después de forma segura si el contexto final agrega
-    //    namespaces. La solución real fue dejar de reinsertar: `buildDte()` arma el Documento SIN
-    //    firmar, `buildEnvioDteSinFirmar()` ensambla el sobre completo (con xsi:schemaLocation ya
-    //    puesto) sin firmar nada, y `firmarEnvioDteEnSitio()` firma Documento y SetDTE ya en su
-    //    posición final -- ver §9 para la verificación criptográfica real de este flujo, que es
-    //    el que usa producción (dteService.js). `buildYFirmarDte()` (probado arriba) sigue
-    //    firmando standalone para uso aislado, pero **no debe reinsertarse** en otro documento
-    //    después de firmado -- por diseño, no es un caso soportado.
+    //    namespaces -- eso es cierto para el SetDTE, que el SII verifica con el sobre completo,
+    //    y por eso se firma en sitio (`firmarSetDteEnSitio`).
+    // 3) CORRECCIÓN (2026-12-15): para el Documento es al revés. El SII verifica cada DTE extraído
+    //    solo, sin el `xmlns:xsi` de <EnvioDTE>; firmarlo en sitio daba "DTE-3-505 Firma DTE
+    //    Incorrecta" con el sobre en EPR. El Documento se firma suelto (`firmarDte`) y se inserta
+    //    tal cual. La conclusión original de 2) para el Documento salió de pruebas contaminadas
+    //    por el bug de encoding ISO-8859-1 (§10). Ver §9 para la verificación de este flujo.
 }
 
 // ── 5. Pipeline completo con el CASO-1 real del Set de Pruebas del SII ──
@@ -495,50 +499,70 @@ console.log('\n[9] Regresión — sobre EnvioDTE: FchResol obligatorio, TpoDTE, 
     });
     check('cada DTE standalone sigue trayendo su propio <?xml?>', /^<\?xml/.test(dteXmlFirmado));
 
-    // Flujo real usado por dteService.js: buildDte (sin firmar) + buildEnvioDteSinFirmar +
-    // firmarEnvioDteEnSitio -- firma Documento y SetDTE ya ensamblados en su posición final,
-    // con xsi:schemaLocation y el resto de <EnvioDTE> ya puestos.
-    const { documentoId, documentoXml } = buildDte({
+    // Flujo real usado por dteService.js: buildDte + firmarDte (DTE suelto) + buildEnvioDte +
+    // firmarSetDteEnSitio (SetDTE ya en su posición final, con xsi:schemaLocation puesto).
+    const cafFactura = generarCafDePrueba({ tipoDte: 33 });
+    const paramsFactura = {
         tipoDte: 33, folio: 1, fechaEmision: '2026-07-18',
-        emisor: { rut: '78184828-K', razonSocial: 'NATIVECODE SPA' },
+        emisor: { rut: '78184828-K', razonSocial: 'NATIVECODE SPA', comuna: 'ÑIQUÉN' },
         receptor: { rut: '11111111-1', nombre: 'Cliente de Prueba' },
-        detalle: [{ nombre: 'Servicio', cantidad: 1, precioUnitario: 1000 }],
-        caf: generarCafDePrueba({ tipoDte: 33 }),
-    });
-    const documentos = [{ documentoId, documentoXml, tipoDte: 33 }];
+        detalle: [{ nombre: 'Cajón', cantidad: 1, precioUnitario: 1000 }],
+        caf: cafFactura,
+    };
+    const { documentoId, documentoXml } = buildDte(paramsFactura);
+    const documentos = [{ dteXmlFirmado: firmarDte({ documentoId, documentoXml }, pemData), tipoDte: 33 }];
     const envioId = 'SetDocTest9';
-    const { envioXmlSinFirmar } = buildEnvioDteSinFirmar({
+    const { envioXmlSinFirmar } = buildEnvioDte({
         rutEmisor: '78184828-K', rutEnvia: '19169587-9', fchResol: '2026-07-18', documentos, envioId,
     });
     check('el sobre sin firmar incluye xsi:schemaLocation', envioXmlSinFirmar.includes('xsi:schemaLocation'));
 
-    const envioFirmado = firmarEnvioDteEnSitio(envioXmlSinFirmar, documentos, envioId, pemData);
+    const envioFirmado = firmarSetDteEnSitio(envioXmlSinFirmar, envioId, pemData);
     const declaracionesXml = (envioFirmado.match(/<\?xml/g) || []).length;
     check('el sobre EnvioDTE tiene un único <?xml?>', declaracionesXml === 1, `se encontraron ${declaracionesXml}`);
 
     const signatureCount = (envioFirmado.match(/<Signature xmlns/g) || []).length;
     check('el sobre tiene 2 firmas (Documento y SetDTE)', signatureCount === 2, `se encontraron ${signatureCount}`);
 
-    // Verificación criptográfica real de AMBAS firmas -- esto es lo que de verdad importa: no
-    // solo que el XML se arme sin excepciones, sino que las firmas sean válidas incluso con
-    // xsi:schemaLocation presente en <EnvioDTE> (bug real que costó 3 folios de Factura en
-    // producción antes de encontrar la causa: firmar antes de ensamblar el sobre invalida la
-    // firma en cuanto el ancestro agrega un namespace nuevo, 2026-07-19).
-    const doc = new DOMParser().parseFromString(envioFirmado, 'text/xml');
-    const signatureNodes = xpath.select("//*[local-name(.)='Signature' and namespace-uri(.)='http://www.w3.org/2000/09/xmldsig#']", doc);
-    let ambasValidas = signatureNodes.length === 2;
-    if (ambasValidas) {
-        for (const node of signatureNodes) {
-            try {
-                const verifier = new SignedXml({ publicCert: pemData.certPem });
-                verifier.loadSignature(node);
-                if (!verifier.checkSignature(envioFirmado)) ambasValidas = false;
-            } catch {
-                ambasValidas = false;
-            }
+    const selectSignatures = (d) => xpath.select("//*[local-name(.)='Signature' and namespace-uri(.)='http://www.w3.org/2000/09/xmldsig#']", d);
+    const firmaValida = (signatureNode, xml) => {
+        try {
+            const verifier = new SignedXml({ publicCert: pemData.certPem });
+            verifier.loadSignature(signatureNode);
+            return verifier.checkSignature(xml);
+        } catch {
+            return false;
         }
-    }
-    check('ambas firmas (Documento y SetDTE) son criptográficamente válidas con xsi:schemaLocation presente', ambasValidas);
+    };
+    // Cada <DTE> sacado del sobre y serializado aparte, como lo valida el SII (DTE-3-505).
+    const extraerDtesSueltos = (xml) => xpath
+        .select("//*[local-name(.)='DTE']", new DOMParser().parseFromString(xml, 'text/xml'))
+        .map((n) => new XMLSerializer().serializeToString(n));
+
+    const doc = new DOMParser().parseFromString(envioFirmado, 'text/xml');
+    const firmaSetDte = selectSignatures(doc).find((n) => n.parentNode.localName === 'EnvioDTE');
+    check('la firma del SetDTE es válida con el sobre completo (xsi:schemaLocation presente)',
+        Boolean(firmaSetDte) && firmaValida(firmaSetDte, envioFirmado));
+
+    const dtesSueltos = extraerDtesSueltos(envioFirmado);
+    check('el DTE extraído del sobre no arrastra xmlns:xsi', dtesSueltos.length === 1 && !dtesSueltos[0].includes('xmlns:xsi'));
+    check('la firma de cada DTE es válida con el DTE extraído solo (lo que valida el SII, DTE-3-505)',
+        dtesSueltos.length === 1 && dtesSueltos.every((dte) => {
+            const firma = selectSignatures(new DOMParser().parseFromString(dte, 'text/xml'))[0];
+            return Boolean(firma) && firmaValida(firma, dte);
+        }));
+
+    // El bug: firmar el Documento "en sitio" dentro del sobre (como se hacía hasta 2026-12-15) da
+    // una firma válida en el sobre pero inválida para el DTE extraído -- debe fallar aquí.
+    const sobreConDocSinFirmar = envioXmlSinFirmar.replace(documentos[0].dteXmlFirmado,
+        `<DTE xmlns="http://www.sii.cl/SiiDte" version="1.0">\n${documentoXml}\n</DTE>`);
+    const firmadoEnSitio = signDocumento(sobreConDocSinFirmar, pemData, documentoId, {
+        location: { reference: `//*[@ID='${documentoId}']`, action: 'after' },
+    });
+    const dteEnSitio = extraerDtesSueltos(firmadoEnSitio)[0];
+    const firmaEnSitio = selectSignatures(new DOMParser().parseFromString(dteEnSitio, 'text/xml'))[0];
+    check('regresión DTE-3-505: el Documento firmado en sitio NO valida al extraerlo (confirma el bug)',
+        sobreConDocSinFirmar !== envioXmlSinFirmar && !firmaValida(firmaEnSitio, dteEnSitio));
 }
 
 // ── 10. Regresión — bug real: encoding ISO-8859-1 declarado vs bytes UTF-8 enviados

@@ -1,6 +1,6 @@
 import { signDocumento } from './signXml.js';
 
-// Sobre de envío (EnvioDTE): agrupa uno o más DTE (armados por dteXml.buildDte, sin firmar) para
+// Sobre de envío (EnvioDTE): agrupa uno o más DTE (ya firmados por dteXml.firmarDte) para
 // enviarlos al SII en un solo archivo. Referencia: Instructivo Técnico Factura Electrónica, Anexo
 // 3.2/3.3. Máximo 2.000 documentos por envío (Factura, Anexo 3.3.4).
 //
@@ -57,33 +57,35 @@ export function buildCaratula({ rutEmisor, rutEnvia, rutReceptor = '60803000-K',
 }
 
 /**
- * Arma el sobre <EnvioDTE> completo SIN FIRMAR NADA todavía (carátula + los <DTE><Documento>
- * ya construidos por `dteXml.buildDte()`, pero ninguno firmado), con todos sus atributos finales
- * (incluido xsi:schemaLocation) ya en su lugar. Ver `firmarEnvioDteEnSitio` para el porqué de
- * separar "armar" de "firmar".
+ * Arma el sobre <EnvioDTE> completo (carátula + los <DTE> ya firmados por `dteXml.firmarDte()`),
+ * con todos sus atributos finales (incluido xsi:schemaLocation) ya en su lugar, pero sin firmar
+ * todavía el <SetDTE> -- eso lo hace `firmarSetDteEnSitio`. Los DTE se insertan tal cual, sin
+ * tocar su contenido: cualquier cambio después de firmarlos invalida su firma.
  * @param {Object} params
  * @param {string} params.rutEmisor
  * @param {string} params.rutEnvia
  * @param {string} [params.rutReceptor]
  * @param {string} params.fchResol
  * @param {number} [params.nroResol]
- * @param {Array<{ documentoId: string, documentoXml: string, tipoDte: number }>} params.documentos
+ * @param {Array<{ dteXmlFirmado: string, tipoDte: number }>} params.documentos
  * @param {string} [params.envioId]
  * @returns {{ envioXmlSinFirmar: string, envioId: string }}
  */
-export function buildEnvioDteSinFirmar({ rutEmisor, rutEnvia, rutReceptor, fchResol, nroResol, documentos, envioId = 'SetDoc' }) {
+export function buildEnvioDte({ rutEmisor, rutEnvia, rutReceptor, fchResol, nroResol, documentos, envioId = 'SetDoc' }) {
     const cantidadesPorTipo = new Map();
     for (const d of documentos) cantidadesPorTipo.set(d.tipoDte, (cantidadesPorTipo.get(d.tipoDte) || 0) + 1);
     const subtotales = [...cantidadesPorTipo.entries()].map(([tipoDte, cantidad]) => ({ tipoDte, cantidad }));
 
     const caratulaXml = buildCaratula({ rutEmisor, rutEnvia, rutReceptor, fchResol, nroResol, subtotales });
+    // Un <?xml?> anidado dentro de <EnvioDTE> es inválido (bug real 2026-07-19) -- se quita por si
+    // viene un DTE armado con buildYFirmarDte (el prólogo no forma parte de lo firmado).
     const dtesXml = documentos
-        .map((d) => `<DTE xmlns="http://www.sii.cl/SiiDte" version="1.0">\n${d.documentoXml}\n</DTE>`)
+        .map((d) => d.dteXmlFirmado.replace(/^\s*<\?xml[^?]*\?>\s*/, ''))
         .join('\n');
 
     // xmlns declarado directamente aquí (no solo en <EnvioDTE>) -- el elemento referenciado por la
     // firma del sobre (SetDTE) debe declarar su propio namespace, no heredarlo del ancestro (ver
-    // dteXml.js buildDte y verify.js §4 para el detalle del bug real que esto evita).
+    // verify.js §4).
     const setDte = `<SetDTE xmlns="http://www.sii.cl/SiiDte" ID="${envioId}">\n${caratulaXml}\n${dtesXml}\n</SetDTE>`;
 
     const envioXmlSinFirmar =
@@ -97,37 +99,21 @@ export function buildEnvioDteSinFirmar({ rutEmisor, rutEnvia, rutReceptor, fchRe
 }
 
 /**
- * Firma el sobre EnvioDTE "en sitio": primero cada <Documento> (con su Signature insertada justo
- * después de él, dentro de su <DTE>), y al final el <SetDTE> completo (con su propia Signature
- * insertada justo después, dentro de <EnvioDTE>) -- todo DESPUÉS de que el documento ya está
- * ensamblado en su posición final, con `xsi:schemaLocation` y el resto de atributos de <EnvioDTE>
- * ya en su lugar.
+ * Firma el <SetDTE> "en sitio": con el sobre ya ensamblado en su forma final (xsi:schemaLocation
+ * incluido), insertando la <Signature> justo después del SetDTE, dentro de <EnvioDTE>.
  *
- * Por qué "en sitio" y no firmar cada pieza por separado y ensamblar después (como se hacía
- * antes): tanto el digest de cada Referencia como el propio <SignedInfo> son sensibles a
- * namespaces que existan en los ANCESTROS del elemento firmado en el momento de firmar. Si se
- * firma un <Documento> mientras todavía está aislado (solo dentro de su propio <DTE>, sin el
- * <EnvioDTE> que lo va a envolver después con `xmlns:xsi`), el digest calculado ahí NUNCA
- * coincide con el que recalcula el SII al verificar el documento ya insertado en el sobre final
- * -- causaba "Rechazado por Error en Firma" contra el SII real, incluso habiendo arreglado ya el
- * Transform (C14N en vez de enveloped-signature) y el namespace directo en cada elemento firmado.
- * Firmando en sitio, el contexto de ancestros es el mismo al firmar que al verificar, siempre.
+ * El SetDTE sí se firma en sitio (y los DTE no, ver dteXml.firmarDte) porque el SII valida la
+ * firma del sobre con el <EnvioDTE> completo: el `xmlns:xsi` heredado tiene que estar en el
+ * contexto al firmar. Confirmado contra el SII real: con este esquema el sobre llega a
+ * `EPR - Envío Procesado` (2026-07-19).
  *
- * @param {string} envioXmlSinFirmar - resultado de `buildEnvioDteSinFirmar`
- * @param {Array<{ documentoId: string }>} documentos
+ * @param {string} envioXmlSinFirmar - resultado de `buildEnvioDte`
  * @param {string} envioId
  * @param {Object} pemData - certificado del emisor, ver signXml.pfxToPem
  * @returns {string} el <EnvioDTE> completo, firmado
  */
-export function firmarEnvioDteEnSitio(envioXmlSinFirmar, documentos, envioId, pemData) {
-    let envioXml = envioXmlSinFirmar;
-    for (const { documentoId } of documentos) {
-        envioXml = signDocumento(envioXml, pemData, documentoId, {
-            location: { reference: `//*[@ID='${documentoId}']`, action: 'after' },
-        });
-    }
-    envioXml = signDocumento(envioXml, pemData, envioId, {
+export function firmarSetDteEnSitio(envioXmlSinFirmar, envioId, pemData) {
+    return signDocumento(envioXmlSinFirmar, pemData, envioId, {
         location: { reference: `//*[@ID='${envioId}']`, action: 'after' },
     });
-    return envioXml;
 }
