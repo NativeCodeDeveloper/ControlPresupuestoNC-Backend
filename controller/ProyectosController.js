@@ -1,4 +1,4 @@
-import Proyectos from "../model/Proyectos.js";
+import Proyectos, { validarDatosFacturacion } from "../model/Proyectos.js";
 import { parsePagination } from "../utils/pagination.js";
 import { emitUpdate } from "../config/socket.js";
 import { enviarProyectoEmail } from "../services/proyectoEmailService.js";
@@ -316,8 +316,12 @@ export default class ProyectosController {
      */
     static async actualizarDatosFacturacion(req, res) {
         try {
+            const datos = req.body || {};
+            const errores = validarDatosFacturacion(datos);
+            if (errores.length) return res.status(400).json({ message: errores.join('; '), errores });
+
             const proyecto = new Proyectos();
-            const resultado = await proyecto.updateDatosFacturacion(req.params.id, req.body || {});
+            const resultado = await proyecto.updateDatosFacturacion(req.params.id, datos);
             if (!resultado || Number(resultado.affectedRows || 0) === 0) {
                 return res.status(404).json({ message: "Proyecto no encontrado o sin datos para actualizar" });
             }

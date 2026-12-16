@@ -43,7 +43,8 @@ export default class DteController {
             const { error, emisor, receptor, proyecto } = await construirEmisorReceptor(id_proyecto);
             if (error) return res.status(400).json({ message: error });
 
-            const tipoDte = tipoDteBody || (receptor.rut ? 33 : 39);
+            // Number(): un "33" en texto saltaba la validación del receptor y fallaba recién tras reservar folio.
+            const tipoDte = Number(tipoDteBody) || (receptor.rut ? 33 : 39);
             const detalleLineas = Array.isArray(detalle) && detalle.length
                 ? detalle
                 : [{ nombre: proyecto.nombre, cantidad: 1, precioUnitario: Math.round(parseFloat(proyecto.monto_acordado || 0)) }];

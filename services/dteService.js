@@ -2,7 +2,7 @@ import fs from 'fs';
 import DataBase from '../config/Database.js';
 import { parseCaf } from './dte/ted.js';
 import { pfxToPem, extraerRutCertificado } from './dte/signXml.js';
-import { buildDte, firmarDte, validarDatosDte } from './dte/dteXml.js';
+import { buildDte, firmarDte, validarDatosDte, DatosDteInvalidosError } from './dte/dteXml.js';
 import { buildEnvioDte, firmarSetDteEnSitio } from './dte/envioDte.js';
 import * as siiClient from './dte/siiClient.js';
 import { fechaChile } from './dte/fechas.js';
@@ -10,6 +10,10 @@ import { fechaChile } from './dte/fechas.js';
 // Orquestador de emisión de DTE: reserva de folio (atómica), armado+firma (services/dte/*),
 // envío al SII (siiClient) y persistencia (dte_documentos). No requiere infraestructura nueva —
 // el certificado y los CAF viven como archivos en el VPS, fuera de git (ver .env DTE_*).
+
+// Tipos que hoy se pueden emitir: van en el sobre <EnvioDTE>. Boleta (39/41) necesita su propio
+// sobre <EnvioBOLETA> y la API REST de boletas; enviarla por aquí la rechaza el schema y gasta el folio.
+export const TIPOS_DTE_HABILITADOS = new Set([33, 56, 61]);
 
 function splitRut(rutConGuion) {
     const [cuerpo, dv] = String(rutConGuion).split('-');
@@ -100,6 +104,9 @@ async function reservarFolio(conn, tipoDte, ambiente) {
  */
 export async function emitirDte({ idProyecto, idPago = null, tipoDte, emisor, receptor, detalle, referencias = [], descuentosGlobales = [], fechaVencimiento, ambiente = 'certificacion', emitidoPor = null }) {
     // Validar antes de reservar: un folio reservado no se puede reutilizar aunque el envío falle.
+    if (!TIPOS_DTE_HABILITADOS.has(tipoDte)) {
+        throw new DatosDteInvalidosError([`tipo de documento ${tipoDte} no habilitado para emisión (solo ${[...TIPOS_DTE_HABILITADOS].join(', ')}; Boleta todavía no)`]);
+    }
     validarDatosDte({ tipoDte, emisor, receptor, detalle, referencias });
 
     const db = DataBase.getInstance();

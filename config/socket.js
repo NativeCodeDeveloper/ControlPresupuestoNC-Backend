@@ -2,13 +2,20 @@ import { Server } from 'socket.io';
 
 let io = null;
 
-export function initSocket(httpServer, allowedOrigins) {
+/**
+ * @param {import('http').Server} httpServer
+ * @param {(origin: string|undefined) => boolean} originPermitido - misma regla que el CORS de Express
+ */
+export function initSocket(httpServer, originPermitido) {
     io = new Server(httpServer, {
         cors: {
-            origin: allowedOrigins,
+            origin: (origin, callback) => callback(null, originPermitido(origin)),
             methods: ['GET', 'POST'],
             credentials: true,
         },
+        // CORS solo aplica a long-polling: el handshake por WebSocket no lo revisa el navegador,
+        // así que el Origin se valida aquí para ambos transportes.
+        allowRequest: (req, callback) => callback(null, originPermitido(req.headers.origin)),
         transports: ['websocket', 'polling'],
     });
 

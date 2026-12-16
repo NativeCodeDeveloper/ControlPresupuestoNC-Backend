@@ -40,7 +40,7 @@ import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import xpath from 'xpath';
 import { canonicalizeSiiTed, buildTedDatos, signTed, verifyTed, escapeTedText } from './ted.js';
 import { pfxToPem, signDocumento } from './signXml.js';
-import { buildDte, buildYFirmarDte, firmarDte, validarDatosDte, DatosDteInvalidosError, computeMontosBoleta, computeMontosFactura } from './dteXml.js';
+import { buildDte, buildYFirmarDte, firmarDte, validarDatosDte, DatosDteInvalidosError, rutValido, computeMontosBoleta, computeMontosFactura } from './dteXml.js';
 import { buildCaratula, buildEnvioDte, firmarSetDteEnSitio } from './envioDte.js';
 import { generarTimbrePdf417 } from './pdf417.js';
 import { parseUploadResponse, xmlComoBytesIso88591, interpretarEstadoEnvio } from './siiClient.js';
@@ -631,6 +631,11 @@ console.log('\n[11] Validación previa de datos obligatorios (rechazos HED-3-845
         faltantesDe({ tipoDte: 39, emisor: { ...EMISOR_PRUEBA, acteco: undefined }, receptor: {}, detalle }).length === 0);
     check('nota de crédito sin referencia se rechaza',
         faltantesDe({ tipoDte: 61, emisor: EMISOR_PRUEBA, receptor: RECEPTOR_PRUEBA, detalle }).includes('referencia al documento que se corrige o anula'));
+    check('rutValido acepta RUT reales (con y sin puntos, DV K)',
+        ['78184828-K', '19.169.587-9', '11111111-1', '60803000-K', '76.123.456-0'].every(rutValido));
+    check('rutValido rechaza DV incorrecto y basura', !['78184828-1', '12345678-9', 'abc', '', '1-'].some(rutValido));
+    check('factura con RUT de receptor mal tipeado se rechaza antes de reservar folio',
+        faltantesDe({ tipoDte: 33, emisor: EMISOR_PRUEBA, receptor: { ...RECEPTOR_PRUEBA, rut: '12345678-9' }, detalle }).includes('receptor: RUT con dígito verificador inválido'));
     check('campos con solo espacios cuentan como faltantes',
         faltantesDe({ tipoDte: 33, emisor: EMISOR_PRUEBA, receptor: { ...RECEPTOR_PRUEBA, comuna: '   ' }, detalle }).includes('receptor: comuna'));
 }

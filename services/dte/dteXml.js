@@ -194,9 +194,29 @@ function buildReferencia(referencias) {
         .join('');
 }
 
-// Tipos de documento que llevan los datos completos del receptor (todo menos Boleta 39/41).
+// Tipos que llevan los datos completos del receptor (todo menos Boleta 39/41).
 const TIPOS_CON_RECEPTOR_COMPLETO = new Set([33, 34, 43, 46, 52, 56, 61]);
 const TIPOS_NOTA = new Set([56, 61]);
+
+/**
+ * Valida el dígito verificador de un RUT chileno (módulo 11). Acepta puntos y guion.
+ * @param {string} rut
+ * @returns {boolean}
+ */
+export function rutValido(rut) {
+    const limpio = String(rut ?? '').replace(/[.\s-]/g, '').toUpperCase();
+    if (!/^\d{1,8}[\dK]$/.test(limpio)) return false;
+    const cuerpo = limpio.slice(0, -1);
+    let suma = 0;
+    let factor = 2;
+    for (let i = cuerpo.length - 1; i >= 0; i--) {
+        suma += Number(cuerpo[i]) * factor;
+        factor = factor === 7 ? 2 : factor + 1;
+    }
+    const resto = 11 - (suma % 11);
+    const dv = resto === 11 ? '0' : resto === 10 ? 'K' : String(resto);
+    return limpio.slice(-1) === dv;
+}
 
 /** Error de datos de entrada: el documento no se puede emitir tal como viene. */
 export class DatosDteInvalidosError extends Error {
@@ -219,6 +239,7 @@ export function validarDatosDte({ tipoDte, emisor, receptor, detalle, referencia
     const faltantes = [];
     const falta = (valor) => valor === undefined || valor === null || String(valor).trim() === '';
 
+
     if (!Array.isArray(detalle)) faltantes.push('detalle debe ser un arreglo');
     else if (detalle.length === 0 && referencias.length === 0) {
         // Una NC/ND que solo corrige texto o anula puede venir sin líneas, pero con referencia.
@@ -228,6 +249,7 @@ export function validarDatosDte({ tipoDte, emisor, receptor, detalle, referencia
     for (const [campo, etiqueta] of [['rut', 'RUT'], ['razonSocial', 'razón social'], ['giro', 'giro'], ['direccion', 'dirección'], ['comuna', 'comuna']]) {
         if (falta(emisor?.[campo])) faltantes.push(`emisor: ${etiqueta}`);
     }
+    if (!falta(emisor?.rut) && !rutValido(emisor.rut)) faltantes.push('emisor: RUT con dígito verificador inválido');
 
     if (TIPOS_CON_RECEPTOR_COMPLETO.has(tipoDte)) {
         // Acteco es obligatorio en el XSD de factura/notas; el formato de Boleta no lo usa.
@@ -235,6 +257,7 @@ export function validarDatosDte({ tipoDte, emisor, receptor, detalle, referencia
         for (const [campo, etiqueta] of [['rut', 'RUT'], ['nombre', 'razón social'], ['giro', 'giro'], ['direccion', 'dirección'], ['comuna', 'comuna']]) {
             if (falta(receptor?.[campo])) faltantes.push(`receptor: ${etiqueta}`);
         }
+        if (!falta(receptor?.rut) && !rutValido(receptor.rut)) faltantes.push('receptor: RUT con dígito verificador inválido');
     }
 
     if (TIPOS_NOTA.has(tipoDte) && referencias.length === 0) {

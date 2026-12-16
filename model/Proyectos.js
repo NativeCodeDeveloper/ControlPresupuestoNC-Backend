@@ -1,11 +1,33 @@
 import DataBase from "../config/Database.js";
 
 const SOFT_DELETE_PREFIX = "[ELIMINADO]#";
-// Datos del cliente que se usan como receptor de factura (DTE). Whitelist del PATCH de facturación.
-export const CAMPOS_FACTURACION_CLIENTE = [
-    "nombre_cliente", "rut_cliente", "giro_cliente", "direccion_cliente", "comuna_cliente",
-    "email_cliente", "telefono_cliente",
-];
+// Datos del cliente que se usan como receptor de factura (DTE): whitelist del PATCH de
+// facturación, con el largo máximo de cada columna y si admite quedar vacía (NOT NULL).
+export const CAMPOS_FACTURACION_CLIENTE = {
+    nombre_cliente:    { max: 100, requerido: true },
+    rut_cliente:       { max: 12 },
+    giro_cliente:      { max: 80 },
+    direccion_cliente: { max: 200 },
+    comuna_cliente:    { max: 100 },
+    email_cliente:     { max: 100 },
+    telefono_cliente:  { max: 20 },
+};
+
+/**
+ * Valida los datos de facturación recibidos contra CAMPOS_FACTURACION_CLIENTE.
+ * @param {Object} datos
+ * @returns {string[]} errores legibles (vacío si todo está bien)
+ */
+export function validarDatosFacturacion(datos) {
+    const errores = [];
+    for (const [campo, regla] of Object.entries(CAMPOS_FACTURACION_CLIENTE)) {
+        if (datos[campo] === undefined) continue;
+        const valor = String(datos[campo] ?? '').trim();
+        if (regla.requerido && !valor) errores.push(`${campo} no puede quedar vacío`);
+        if (valor.length > regla.max) errores.push(`${campo} supera ${regla.max} caracteres`);
+    }
+    return errores;
+}
 const ESTADO_CANCELADO = 6;
 let proyectosColumnsCache = null;
 let proyectosColumnsCachePromise = null;
@@ -346,7 +368,8 @@ export default class Proyectos {
     // CAMBIAR ESTADO DEL PROYECTO
     /**
      * Actualiza solo los datos de facturación del cliente (los que van como receptor del DTE).
-     * Solo se escriben las claves presentes en `datos`; el resto del proyecto no se toca.
+     * Solo se escriben las claves presentes en `datos`; el resto del proyecto no se toca. Validar
+ * antes con `validarDatosFacturacion`.
      * @param {number|string} id
      * @param {Object} datos - subconjunto de CAMPOS_FACTURACION_CLIENTE
      */
@@ -354,7 +377,7 @@ export default class Proyectos {
         const conexion = DataBase.getInstance();
         try {
             const columnas = await getProyectosColumns(conexion);
-            const campos = CAMPOS_FACTURACION_CLIENTE.filter((c) => datos[c] !== undefined && columnas.has(c));
+            const campos = Object.keys(CAMPOS_FACTURACION_CLIENTE).filter((c) => datos[c] !== undefined && columnas.has(c));
             if (!campos.length) return { affectedRows: 0 };
 
             const idColumn = await getProyectoIdColumn(conexion);

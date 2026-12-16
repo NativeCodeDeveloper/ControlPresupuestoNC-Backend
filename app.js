@@ -131,21 +131,30 @@ const allowedOrigins = String(process.env.CORS_ORIGINS || "")
 
 const isProduction = process.env.NODE_ENV === "production";
 
+/**
+ * ¿Se acepta este Origin? Compartido por Express y Socket.io.
+ * - Sin lista configurada: permisivo en desarrollo, bloqueante en producción.
+ * - Sin Origin (curl, scripts internos, health checks): se acepta; la autenticación la sigue
+ *   exigiendo requireAuth en cada ruta.
+ */
+function originPermitido(origin) {
+    if (allowedOrigins.length === 0) return !isProduction;
+    if (!origin) return true;
+    return allowedOrigins.includes(origin);
+}
+
 const corsConfig = {
     origin: (origin, callback) => {
-        // Sin lista configurada: permisivo en desarrollo, bloqueante en producción.
-        if (allowedOrigins.length === 0) {
-            if (isProduction) return callback(new Error("CORS_ORIGINS no configurado en producción"));
-            return callback(null, true);
-        }
-        // Permitir requests sin origin (curl, scripts internos, health checks).
-        if (!origin) return callback(null, true);
-        if (allowedOrigins.includes(origin)) return callback(null, true);
-        return callback(new Error("Origin no permitido por CORS"));
+        if (originPermitido(origin)) return callback(null, true);
+        // 403 explícito (no 500) y la petición no llega a ninguna ruta.
+        const error = new Error("Origin no permitido por CORS");
+        error.status = 403;
+        return callback(error);
     },
     credentials: true,
     methods: ['GET','POST','PUT','PATCH','DELETE','OPTIONS'],
-    allowedHeaders: ['Content-Type','Authorization']
+    allowedHeaders: ['Content-Type','Authorization'],
+    maxAge: 600, // cachea el preflight 10 min
 };
 
 app.use(cors(corsConfig));
@@ -230,7 +239,11 @@ app.get('/recordatorios/ejecutar', async (req, res) => {
 // Manejador global de errores Express (debe ir después de todas las rutas)
 // Captura cualquier error que llegue con next(error) o lanzado en middleware
 app.use((err, req, res, _next) => {
-    console.error('[Express Error Handler]', err);
+    if (err.status === 403 && err.message === "Origin no permitido por CORS") {
+        console.warn(`[CORS] Origin rechazado: ${req.headers.origin} ${req.method} ${req.originalUrl}`);
+    } else {
+        console.error('[Express Error Handler]', err);
+    }
     if (res.headersSent) return;
     res.status(err.status || 500).json({ message: err.message || 'Error interno del servidor' });
 });
@@ -246,7 +259,7 @@ process.on('unhandledRejection', (reason) => {
 const PORT = process.env.PORT || 3000;
 
 const httpServer = createServer(app);
-initSocket(httpServer, allowedOrigins.length > 0 ? allowedOrigins : '*');
+initSocket(httpServer, originPermitido);
 
 httpServer.listen(PORT, () => {
     console.log(`BACKEND CORRIENDO SIN PROBLEMAS EN --->  http://localhost:${PORT}`);
