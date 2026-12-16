@@ -423,16 +423,22 @@ export async function actualizarEstadosPendientes(ambiente = 'certificacion') {
     if (!emisorRut) throw new Error('DTE_RUT_EMISOR no configurado en el .env del backend');
     const { rut, dv } = splitRut(emisorRut);
 
+    // Una consulta por envío (un Set de Pruebas son 8 documentos con el mismo Track ID). El estado
+    // del envío se aplica a todos sus documentos: con un rechazo, el detalle de cuál fue está en el
+    // correo de resultado.
     let actualizados = 0;
-    for (const doc of pendientes) {
+    for (const trackId of new Set(pendientes.map((doc) => doc.track_id))) {
         try {
-            const respuesta = await siiClient.consultarEstadoEnvio({ trackId: doc.track_id, rutCompania: rut, dvCompania: dv, token, ambiente });
+            const respuesta = await siiClient.consultarEstadoEnvio({ trackId, rutCompania: rut, dvCompania: dv, token, ambiente });
             const nuevoEstado = siiClient.interpretarEstadoEnvio(respuesta);
             if (nuevoEstado === 'enviado') continue;
-            await db.ejecutarQuery('UPDATE dte_documentos SET estado_sii = ? WHERE id = ?', [nuevoEstado, doc.id]);
-            actualizados++;
+            const resultado = await db.ejecutarQuery(
+                "UPDATE dte_documentos SET estado_sii = ? WHERE track_id = ? AND estado_sii = 'enviado' AND activo = 1",
+                [nuevoEstado, trackId]
+            );
+            actualizados += resultado.affectedRows;
         } catch (error) {
-            console.error(`[dteService.actualizarEstadosPendientes] Error consultando track ${doc.track_id}:`, error.message);
+            console.error(`[dteService.actualizarEstadosPendientes] Error consultando track ${trackId}:`, error.message);
         }
     }
     return { revisados: pendientes.length, actualizados };
