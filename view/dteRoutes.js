@@ -7,6 +7,7 @@ import DteController from '../controller/DteController.js';
 router.get('/estado', DteController.estado);
 router.get('/documentos', DteController.listado);
 router.post('/documentos/actualizar-estados', DteController.actualizarEstados);
+router.post('/documentos/:id/reenviar-correo', DteController.reenviarCorreo);
 router.get('/proyecto/:id_proyecto', DteController.historial);
 router.get('/proyecto/:id_proyecto/ultimo', DteController.ultimoDocumento);
 router.post('/emitir/:id_proyecto', DteController.emitir);

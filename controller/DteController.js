@@ -126,6 +126,17 @@ export default class DteController {
         }
     }
 
+    /** POST /api/dte/documentos/:id/reenviar-correo — el SII reenvía al e-mail de contacto el resultado con el motivo de rechazo. */
+    static async reenviarCorreo(req, res) {
+        try {
+            const resultado = await dteService.reenviarCorreoResultado(Number(req.params.id), AMBIENTE);
+            return res.json(resultado);
+        } catch (error) {
+            console.error('[DteController.reenviarCorreo]', error);
+            return res.status(500).json({ message: 'Error al pedir el reenvío del correo del SII', detalle: error.message });
+        }
+    }
+
     /** POST /api/dte/documentos/actualizar-estados — consulta al SII el estado de los documentos "enviado" ahora mismo (sin esperar el cron horario). */
     static async actualizarEstados(req, res) {
         try {

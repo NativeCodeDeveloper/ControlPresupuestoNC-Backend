@@ -243,6 +243,21 @@ export async function obtenerEstadoCaf(ambiente = 'certificacion') {
     };
 }
 
+/**
+ * Pide al SII reenviar el correo con el resultado (y motivo de rechazo) de un documento emitido.
+ * @param {number} idDte - id en dte_documentos
+ */
+export async function reenviarCorreoResultado(idDte, ambiente = 'certificacion') {
+    const db = DataBase.getInstance();
+    const [doc] = await db.ejecutarQuery('SELECT track_id FROM dte_documentos WHERE id = ? AND activo = 1', [idDte]);
+    if (!doc?.track_id) throw new Error(`El documento ${idDte} no existe o no tiene Track ID (nunca llegó al SII)`);
+
+    const pemData = cargarCertificado();
+    const token = await siiClient.obtenerToken(pemData, ambiente);
+    const { rut, dv } = splitRut(process.env.DTE_RUT_EMISOR);
+    return siiClient.reenviarCorreoResultado({ trackId: doc.track_id, rutCompania: rut, dvCompania: dv, token, ambiente });
+}
+
 /** Actualiza el estado SII de los documentos que quedaron "enviado" (cron). */
 export async function actualizarEstadosPendientes(ambiente = 'certificacion') {
     const db = DataBase.getInstance();

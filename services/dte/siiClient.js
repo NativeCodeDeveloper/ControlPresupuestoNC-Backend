@@ -247,6 +247,30 @@ export async function consultarEstadoEnvio({ trackId, rutCompania, dvCompania, t
     };
 }
 
+/**
+ * Pide al SII que reenvíe el correo "Resultado de Validación de Envío de DTE" de un Track ID al
+ * e-mail de contacto SII de la empresa. Ese correo es el ÚNICO lugar con el motivo de rechazo de
+ * cada documento (ej. "HED-3-845 Sin Dirección del Receptor"); QueryEstUp solo trae contadores.
+ * WSDL: https://maullin.sii.cl/DTEWS/services/wsDTECorreo?wsdl (operación reenvioCorreo).
+ * @param {Object} params
+ * @param {string} params.trackId
+ * @param {string} params.rutCompania - RUT sin DV
+ * @param {string} params.dvCompania
+ * @param {string} params.token
+ * @param {'certificacion'|'produccion'} [params.ambiente]
+ * @returns {Promise<{ respuesta: string }>} texto devuelto por el SII
+ */
+export async function reenviarCorreoResultado({ trackId, rutCompania, dvCompania, token, ambiente = 'certificacion' }) {
+    const url = `https://${SII_HOSTS[ambiente]}/DTEWS/services/wsDTECorreo`;
+    const body =
+        `<reenvioCorreo xmlns="${SOAP_NS}">` +
+        `<Token>${token}</Token><RutEmpresa>${rutCompania}</RutEmpresa>` +
+        `<DvEmpresa>${dvCompania}</DvEmpresa><TrackId>${trackId}</TrackId>` +
+        `</reenvioCorreo>`;
+    const soapResponse = await soapCall(url, body, '');
+    return { respuesta: decodeXmlEntities(extractTag(soapResponse, 'reenvioCorreoReturn') || '') };
+}
+
 // Estados intermedios del envío (todavía en revisión): REC recibido, SOK schema OK, CRT
 // carátula OK, FOK firma del envío OK, PDR en proceso. Manual OI2003_UPDTE_MDE, tabla de estados.
 const ESTADOS_EN_PROCESO = new Set(['REC', 'SOK', 'CRT', 'FOK', 'PDR', 'PRD']);
