@@ -32,7 +32,7 @@ const detalle = [
 const pemData = pfxToPem(fs.readFileSync(process.env.DTE_CERT_PATH), process.env.DTE_CERT_PASS);
 const [cafRow] = await db.ejecutarQuery('SELECT ruta_archivo FROM dte_caf WHERE id = 7');
 const caf = parseCaf(fs.readFileSync(cafRow.ruta_archivo, 'utf8'));
-const { documentoId, documentoXml } = buildDte({ tipoDte: 33, folio: 99, fechaEmision: new Date().toISOString().slice(0, 10), emisor, receptor, detalle, caf });
+const { documentoId, documentoXml } = buildDte({ tipoDte: 33, folio: caf.folioHasta, fechaEmision: new Date().toISOString().slice(0, 10), emisor, receptor, detalle, caf });
 const { envioXmlSinFirmar } = buildEnvioDte({ rutEmisor: emisor.rut, rutEnvia: '19169587-9', fchResol: caf.fechaAutorizacion, nroResol: 0, documentos: [{ dteXmlFirmado: firmarDte({ documentoId, documentoXml }, pemData), tipoDte: 33 }], envioId: 'SetDocPrevuelo' });
 const envio = firmarSetDteEnSitio(envioXmlSinFirmar, 'SetDocPrevuelo', pemData);
 siiClient.xmlComoBytesIso88591(envio);
