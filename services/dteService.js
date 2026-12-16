@@ -5,6 +5,7 @@ import { pfxToPem, extraerRutCertificado } from './dte/signXml.js';
 import { buildDte, firmarDte, validarDatosDte, DatosDteInvalidosError } from './dte/dteXml.js';
 import { buildEnvioDte, firmarSetDteEnSitio } from './dte/envioDte.js';
 import * as siiClient from './dte/siiClient.js';
+import { armarDocumentosSet } from './dte/setPruebas.js';
 import { fechaChile } from './dte/fechas.js';
 
 // Orquestador de emisión de DTE: reserva de folio (atómica), armado+firma (services/dte/*),
@@ -46,12 +47,16 @@ async function cargarCafPorId(idCaf) {
     return parseCaf(fs.readFileSync(rutaArchivo, 'utf8'));
 }
 
+// ─── Folios ──────────────────────────────────────────────────────────────────
+
 /**
- * Reserva el próximo folio disponible para un tipo de documento, de forma atómica (dentro de
- * una transacción con lock de fila) para que dos emisiones concurrentes nunca usen el mismo
- * folio. Recorre los CAF activos en orden y avanza al siguiente cuando el actual se agota.
+ * Calcula los próximos `cantidad` folios disponibles de un tipo, recorriendo los CAF activos en
+ * orden y pasando al siguiente cuando uno se agota. No reserva nada: `reservarFolios` lo hace, y
+ * el modo `dryRun` del set lo usa solo para mostrar qué folios tocarían.
+ * Llamar dentro de una transacción: el SELECT ... FOR UPDATE bloquea los CAF hasta el commit.
+ * @returns {Promise<Array<{ folio: number, idCaf: number }>>}
  */
-async function reservarFolio(conn, tipoDte, ambiente) {
+async function proximosFolios(conn, tipoDte, ambiente, cantidad) {
     const [cafRows] = await conn.query(
         'SELECT id, folio_desde, folio_hasta FROM dte_caf WHERE tipo_dte = ? AND ambiente = ? AND activo = 1 ORDER BY folio_desde ASC FOR UPDATE',
         [tipoDte, ambiente]
@@ -59,44 +64,134 @@ async function reservarFolio(conn, tipoDte, ambiente) {
     if (!cafRows.length) {
         throw new Error(`No hay CAF cargado para tipo ${tipoDte} (${ambiente}). Cargar uno en dte_caf antes de emitir.`);
     }
-
     const [consumidos] = await conn.query(
         'SELECT folio FROM dte_folios_consumidos WHERE tipo_dte = ? AND ambiente = ? ORDER BY folio DESC LIMIT 1',
         [tipoDte, ambiente]
     );
-    const ultimoConsumido = consumidos[0]?.folio ?? null;
 
+    let ultimo = consumidos[0]?.folio ?? 0;
+    const folios = [];
     for (const caf of cafRows) {
-        let candidato = null;
-        if (ultimoConsumido === null || ultimoConsumido < caf.folio_desde) {
-            candidato = caf.folio_desde;
-        } else if (ultimoConsumido < caf.folio_hasta) {
-            candidato = ultimoConsumido + 1;
-        } else {
-            continue; // este CAF está agotado, probar el siguiente rango
+        for (let folio = Math.max(ultimo + 1, caf.folio_desde); folio <= caf.folio_hasta && folios.length < cantidad; folio++) {
+            folios.push({ folio, idCaf: caf.id });
+            ultimo = folio;
         }
-        await conn.query('INSERT INTO dte_folios_consumidos (tipo_dte, folio, ambiente) VALUES (?, ?, ?)', [tipoDte, candidato, ambiente]);
-        return { folio: candidato, idCaf: caf.id };
+        if (folios.length === cantidad) return folios;
     }
-    throw new Error(`No quedan folios disponibles en los CAF cargados para tipo ${tipoDte} (${ambiente})`);
+    throw new Error(`Faltan folios tipo ${tipoDte} (${ambiente}): se necesitan ${cantidad} y quedan ${folios.length}. Cargar un CAF nuevo.`);
 }
 
 /**
- * Emite un DTE completo: reserva folio, arma y firma el DTE suelto (dteXml.firmarDte), lo mete
- * en el sobre EnvioDTE y firma el SetDTE en sitio (envioDte.firmarSetDteEnSitio), lo envía al
- * SII, y persiste el resultado (éxito o error) en
- * dte_documentos (`xml_firmado` guarda el sobre EnvioDTE completo, no solo el Documento).
+ * Reserva `cantidad` folios de forma atómica (dos emisiones concurrentes nunca usan el mismo).
+ * Un folio reservado queda gastado aunque el envío falle.
+ */
+async function reservarFolios(conn, tipoDte, ambiente, cantidad) {
+    const folios = await proximosFolios(conn, tipoDte, ambiente, cantidad);
+    for (const { folio } of folios) {
+        await conn.query('INSERT INTO dte_folios_consumidos (tipo_dte, folio, ambiente) VALUES (?, ?, ?)', [tipoDte, folio, ambiente]);
+    }
+    return folios;
+}
+
+// ─── Sobre, envío y registro ─────────────────────────────────────────────────
+
+/**
+ * Arma el <EnvioDTE> con los DTE ya firmados y firma el SetDTE en sitio.
+ * @param {Object} params
+ * @param {Array<{ tipoDte: number, dteXmlFirmado: string }>} params.documentos
+ * @param {Object} params.emisor
+ * @param {Object} params.pemData
+ * @param {string} params.fchResolCertificacion - fecha usada como FchResol en certificación (la del CAF)
+ * @param {'certificacion'|'produccion'} params.ambiente
+ * @param {string} params.envioId
+ */
+function armarSobreFirmado({ documentos, emisor, pemData, fchResolCertificacion, ambiente, envioId }) {
+    // RutEnvia es el titular del certificado (quien firma), no necesariamente la empresa.
+    const rutEnvia = extraerRutCertificado(pemData.certificate);
+    // NroResol es 0 fijo en certificación (manual del SII); usar la Resolución real ahí da
+    // "RCT - Error en Carátula" (bug #10). En producción va la Resolución de la empresa.
+    const usarResolucionProduccion = ambiente === 'produccion' && process.env.DTE_NRO_RESOLUCION !== undefined;
+    const { envioXmlSinFirmar } = buildEnvioDte({
+        rutEmisor: emisor.rut,
+        rutEnvia,
+        fchResol: usarResolucionProduccion ? process.env.DTE_FCH_RESOLUCION : fchResolCertificacion,
+        nroResol: usarResolucionProduccion ? Number(process.env.DTE_NRO_RESOLUCION) : 0,
+        documentos,
+        envioId,
+    });
+    return { envioFirmado: firmarSetDteEnSitio(envioXmlSinFirmar, envioId, pemData), rutEnvia };
+}
+
+/** Obtiene token y sube el sobre al SII. */
+async function enviarSobre({ envioFirmado, emisor, rutEnvia, pemData, ambiente }) {
+    const empresa = splitRut(emisor.rut);
+    const envia = splitRut(rutEnvia);
+    const token = await siiClient.obtenerToken(pemData, ambiente);
+    const resultado = await siiClient.enviarSetDte({
+        envioXmlFirmado: envioFirmado,
+        rutEnvia: envia.rut, dvEnvia: envia.dv,
+        rutCompania: empresa.rut, dvCompania: empresa.dv,
+        token, ambiente,
+    });
+    return {
+        ...resultado,
+        estadoSii: resultado.status === 0 ? 'enviado' : 'rechazado',
+        errorMensaje: resultado.status !== 0 ? `SII status=${resultado.status}: ${resultado.raw.slice(0, 400)}` : null,
+    };
+}
+
+/** Inserta un documento emitido en dte_documentos y lo enlaza con su folio consumido. */
+async function registrarDocumento(db, { idProyecto, idPago = null, tipoDte, folio, ambiente, envio, montos, receptor, detalle, envioFirmado, emitidoPor }) {
+    const insertResult = await db.ejecutarQuery(
+        `INSERT INTO dte_documentos
+            (id_proyecto, id_pago, tipo_dte, folio, ambiente, track_id, estado_sii,
+             monto_neto, monto_iva, monto_exento, monto_total,
+             receptor_rut, receptor_nombre, detalle_json, xml_firmado, error_mensaje, emitido_por)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [
+            idProyecto, idPago, tipoDte, folio, ambiente, envio.trackId, envio.estadoSii,
+            montos.montoNeto, montos.iva, montos.montoExento, montos.montoTotal,
+            receptor.rut || null, receptor.nombre || null, JSON.stringify(detalle), envioFirmado, envio.errorMensaje, emitidoPor,
+        ]
+    );
+    await db.ejecutarQuery(
+        'UPDATE dte_folios_consumidos SET id_dte_documento = ? WHERE tipo_dte = ? AND folio = ? AND ambiente = ?',
+        [insertResult.insertId, tipoDte, folio, ambiente]
+    );
+    return insertResult.insertId;
+}
+
+/** Registra un folio reservado cuyo envío falló (el folio no se puede reutilizar). */
+async function registrarFallo(db, { idProyecto, idPago = null, tipoDte, folio, ambiente, receptor, detalle, error, emitidoPor }) {
+    await db.ejecutarQuery(
+        `INSERT INTO dte_documentos
+            (id_proyecto, id_pago, tipo_dte, folio, ambiente, estado_sii, monto_total, receptor_rut, receptor_nombre, detalle_json, error_mensaje, emitido_por)
+         VALUES (?,?,?,?,?, 'rechazado', 0, ?, ?, ?, ?, ?)`,
+        [idProyecto, idPago, tipoDte, folio, ambiente, receptor.rut || null, receptor.nombre || null, JSON.stringify(detalle), error.message, emitidoPor]
+    );
+}
+
+function asegurarTipoHabilitado(tipoDte) {
+    if (!TIPOS_DTE_HABILITADOS.has(tipoDte)) {
+        throw new DatosDteInvalidosError([`tipo de documento ${tipoDte} no habilitado para emisión (solo ${[...TIPOS_DTE_HABILITADOS].join(', ')}; Boleta todavía no)`]);
+    }
+}
+
+// ─── Emisión ─────────────────────────────────────────────────────────────────
+
+/**
+ * Emite un DTE: valida, reserva folio, arma y firma el DTE suelto (dteXml.firmarDte), lo mete en
+ * un <EnvioDTE> con el SetDTE firmado en sitio, lo envía al SII y lo registra en dte_documentos
+ * (`xml_firmado` guarda el sobre completo).
  *
  * @param {Object} params
  * @param {number} params.idProyecto
  * @param {number} [params.idPago]
- * @param {33|39|56|61} params.tipoDte
+ * @param {33|56|61} params.tipoDte
  * @param {Object} params.emisor - { rut, razonSocial, giro, direccion, comuna, acteco }
  * @param {Object} params.receptor - { rut, nombre, giro, direccion, comuna }
  * @param {Array}  params.detalle
- * @param {Array}  [params.referencias] - ver dteXml.buildReferencia. Obligatoria en NC/ND. En el
- *   Set de Pruebas la primera línea es { tpoDocRef: 'SET', razonRef: 'CASO 4959502-1', ... } y las
- *   referencias reales van desde la segunda (el instructivo no define qué va en FolioRef ahí).
+ * @param {Array}  [params.referencias] - ver dteXml.buildReferencia. Obligatoria en NC/ND.
  * @param {Array}  [params.descuentosGlobales] - ver dteXml.computeMontosFactura
  * @param {string} [params.fechaVencimiento]
  * @param {'certificacion'|'produccion'} [params.ambiente]
@@ -104,87 +199,110 @@ async function reservarFolio(conn, tipoDte, ambiente) {
  */
 export async function emitirDte({ idProyecto, idPago = null, tipoDte, emisor, receptor, detalle, referencias = [], descuentosGlobales = [], fechaVencimiento, ambiente = 'certificacion', emitidoPor = null }) {
     // Validar antes de reservar: un folio reservado no se puede reutilizar aunque el envío falle.
-    if (!TIPOS_DTE_HABILITADOS.has(tipoDte)) {
-        throw new DatosDteInvalidosError([`tipo de documento ${tipoDte} no habilitado para emisión (solo ${[...TIPOS_DTE_HABILITADOS].join(', ')}; Boleta todavía no)`]);
-    }
+    asegurarTipoHabilitado(tipoDte);
     validarDatosDte({ tipoDte, emisor, receptor, detalle, referencias });
 
     const db = DataBase.getInstance();
     const pemData = cargarCertificado();
-
-    const { folio, idCaf } = await db.withTransaction((conn) => reservarFolio(conn, tipoDte, ambiente));
+    const [{ folio, idCaf }] = await db.withTransaction((conn) => reservarFolios(conn, tipoDte, ambiente, 1));
 
     try {
         const caf = await cargarCafPorId(idCaf);
-        const fechaEmision = fechaChile();
-
         const { documentoId, montos, documentoXml } = buildDte({
-            tipoDte, folio, fechaEmision, fechaVencimiento, emisor, receptor, detalle, referencias, descuentosGlobales, caf,
+            tipoDte, folio, fechaEmision: fechaChile(), fechaVencimiento, emisor, receptor, detalle, referencias, descuentosGlobales, caf,
         });
-
-        const { rut: rutEmisorSinDv, dv: dvEmisor } = splitRut(emisor.rut);
-        // RutEnvia debe ser el RUT del titular del certificado (quien firma), no necesariamente
-        // el de la empresa emisora — pueden ser personas distintas (representante autorizado).
-        const { rut: rutEnviaSinDv, dv: dvEnvia } = splitRut(extraerRutCertificado(pemData.certificate));
-
-        // El DTE se firma suelto y el SetDTE en sitio -- ver dteXml.firmarDte (bug DTE-3-505).
-        const documentos = [{ dteXmlFirmado: firmarDte({ documentoId, documentoXml }, pemData), tipoDte }];
-        const envioId = `SetDoc${documentoId}`;
-        // NroResol es 0 fijo en certificación (manual del SII); usar la Resolución real ahí da
-        // "RCT - Error en Carátula" (bug #10). En producción va la Resolución de la empresa.
-        const usarResolucionProduccion = ambiente === 'produccion' && process.env.DTE_NRO_RESOLUCION !== undefined;
-        const { envioXmlSinFirmar } = buildEnvioDte({
-            rutEmisor: emisor.rut,
-            rutEnvia: `${rutEnviaSinDv}-${dvEnvia}`,
-            fchResol: usarResolucionProduccion ? process.env.DTE_FCH_RESOLUCION : caf.fechaAutorizacion,
-            nroResol: usarResolucionProduccion ? Number(process.env.DTE_NRO_RESOLUCION) : 0,
-            documentos,
-            envioId,
+        const { envioFirmado, rutEnvia } = armarSobreFirmado({
+            documentos: [{ tipoDte, dteXmlFirmado: firmarDte({ documentoId, documentoXml }, pemData) }],
+            emisor, pemData, fchResolCertificacion: caf.fechaAutorizacion, ambiente, envioId: `SetDoc${documentoId}`,
         });
-        const envioFirmado = firmarSetDteEnSitio(envioXmlSinFirmar, envioId, pemData);
+        const envio = await enviarSobre({ envioFirmado, emisor, rutEnvia, pemData, ambiente });
+        const idDte = await registrarDocumento(db, { idProyecto, idPago, tipoDte, folio, ambiente, envio, montos, receptor, detalle, envioFirmado, emitidoPor });
 
-        const token = await siiClient.obtenerToken(pemData, ambiente);
-        const resultadoEnvio = await siiClient.enviarSetDte({
-            envioXmlFirmado: envioFirmado,
-            rutEnvia: rutEnviaSinDv,
-            dvEnvia,
-            rutCompania: rutEmisorSinDv,
-            dvCompania: dvEmisor,
-            token,
-            ambiente,
-        });
-
-        const estadoSii = resultadoEnvio.status === 0 ? 'enviado' : 'rechazado';
-        const errorMensaje = resultadoEnvio.status !== 0 ? `SII status=${resultadoEnvio.status}: ${resultadoEnvio.raw.slice(0, 400)}` : null;
-
-        const insertResult = await db.ejecutarQuery(
-            `INSERT INTO dte_documentos
-                (id_proyecto, id_pago, tipo_dte, folio, ambiente, track_id, estado_sii,
-                 monto_neto, monto_iva, monto_exento, monto_total,
-                 receptor_rut, receptor_nombre, detalle_json, xml_firmado, error_mensaje, emitido_por)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-            [
-                idProyecto, idPago, tipoDte, folio, ambiente, resultadoEnvio.trackId, estadoSii,
-                montos.montoNeto, montos.iva, montos.montoExento, montos.montoTotal,
-                receptor.rut || null, receptor.nombre || null, JSON.stringify(detalle), envioFirmado, errorMensaje, emitidoPor,
-            ]
-        );
-        await db.ejecutarQuery(
-            'UPDATE dte_folios_consumidos SET id_dte_documento = ? WHERE tipo_dte = ? AND folio = ? AND ambiente = ?',
-            [insertResult.insertId, tipoDte, folio, ambiente]
-        );
-
-        return { ok: estadoSii === 'enviado', idDte: insertResult.insertId, folio, trackId: resultadoEnvio.trackId, estadoSii, montos, errorMensaje };
+        return { ok: envio.estadoSii === 'enviado', idDte, folio, trackId: envio.trackId, estadoSii: envio.estadoSii, montos, errorMensaje: envio.errorMensaje };
     } catch (error) {
-        // El folio ya quedó reservado (no se puede reutilizar aunque falle el envío) — se
-        // registra el intento fallido para trazabilidad, sin perder el número de folio.
-        await db.ejecutarQuery(
-            `INSERT INTO dte_documentos
-                (id_proyecto, id_pago, tipo_dte, folio, ambiente, estado_sii, monto_total, receptor_rut, receptor_nombre, detalle_json, error_mensaje, emitido_por)
-             VALUES (?,?,?,?,?, 'rechazado', 0, ?, ?, ?, ?, ?)`,
-            [idProyecto, idPago, tipoDte, folio, ambiente, receptor.rut || null, receptor.nombre || null, JSON.stringify(detalle), error.message, emitidoPor]
-        );
+        await registrarFallo(db, { idProyecto, idPago, tipoDte, folio, ambiente, receptor, detalle, error, emitidoPor });
         console.error('[dteService.emitirDte] Error:', error);
+        throw error;
+    }
+}
+
+/**
+ * Emite un Set de Pruebas del SII completo en UN solo <EnvioDTE>, en el orden del set (así lo
+ * exige el SII para la revisión). Las referencias SET/CASO y las de NC/ND se resuelven con los
+ * folios reales (dte/setPruebas.js).
+ *
+ * Con `dryRun` no reserva folios, no envía y no escribe en la BD: arma y firma todo con los folios
+ * que tocarían y devuelve el sobre, para revisarlo o validarlo contra el XSD antes de gastar folios.
+ *
+ * @param {Object} params
+ * @param {import('./dte/setPruebas.js').CasoSet[]} params.casos
+ * @param {Object} params.emisor
+ * @param {Object} params.receptor
+ * @param {number} params.idProyecto - proyecto al que se asocian los documentos de prueba
+ * @param {'certificacion'|'produccion'} [params.ambiente]
+ * @param {boolean} [params.dryRun]
+ * @returns {Promise<{ dryRun: boolean, envioXml: string, trackId?: string, estadoSii?: string, errorMensaje?: string, documentos: Array }>}
+ */
+export async function emitirSetPruebas({ casos, emisor, receptor, idProyecto, ambiente = 'certificacion', dryRun = false, emitidoPor = null }) {
+    const fechaEmision = fechaChile();
+
+    // 1. Validar todo antes de tocar folios (las referencias necesitan folio; uno provisorio basta).
+    for (const caso of casos) asegurarTipoHabilitado(caso.tipoDte);
+    const provisorios = new Map(casos.map((c, i) => [c.caso, i + 1]));
+    for (const d of armarDocumentosSet(casos, provisorios, fechaEmision)) {
+        validarDatosDte({ tipoDte: d.tipoDte, emisor, receptor, detalle: d.detalle, referencias: d.referencias });
+    }
+
+    // 2. Folios: los necesarios por tipo, asignados en el orden del set.
+    const db = DataBase.getInstance();
+    const pemData = cargarCertificado();
+    const cantidadPorTipo = new Map();
+    for (const c of casos) cantidadPorTipo.set(c.tipoDte, (cantidadPorTipo.get(c.tipoDte) || 0) + 1);
+
+    const foliosPorTipo = await db.withTransaction(async (conn) => {
+        const porTipo = new Map();
+        for (const [tipoDte, cantidad] of cantidadPorTipo) {
+            porTipo.set(tipoDte, dryRun
+                ? await proximosFolios(conn, tipoDte, ambiente, cantidad)
+                : await reservarFolios(conn, tipoDte, ambiente, cantidad));
+        }
+        return porTipo;
+    });
+    const asignacion = new Map(casos.map((c) => [c.caso, foliosPorTipo.get(c.tipoDte).shift()]));
+    const documentos = armarDocumentosSet(casos, new Map([...asignacion].map(([caso, f]) => [caso, f.folio])), fechaEmision);
+    const registrados = new Set();
+
+    try {
+        // 3. Armar y firmar cada DTE suelto, y el sobre.
+        const cafs = new Map();
+        const firmados = [];
+        for (const d of documentos) {
+            const { idCaf } = asignacion.get(d.caso);
+            if (!cafs.has(idCaf)) cafs.set(idCaf, await cargarCafPorId(idCaf));
+            const { documentoId, documentoXml, montos } = buildDte({ ...d, fechaEmision, emisor, receptor, caf: cafs.get(idCaf) });
+            firmados.push({ ...d, montos, dteXmlFirmado: firmarDte({ documentoId, documentoXml }, pemData) });
+        }
+        const fchResolCertificacion = cafs.values().next().value.fechaAutorizacion;
+        const { envioFirmado, rutEnvia } = armarSobreFirmado({
+            documentos: firmados, emisor, pemData, fchResolCertificacion, ambiente, envioId: `SetPruebas${fechaEmision.replace(/-/g, '')}`,
+        });
+        const resumen = firmados.map(({ caso, tipoDte, folio, montos }) => ({ caso, tipoDte, folio, montoTotal: montos.montoTotal }));
+        if (dryRun) return { dryRun: true, envioXml: envioFirmado, documentos: resumen };
+
+        // 4. Enviar y registrar cada documento con el mismo Track ID.
+        const envio = await enviarSobre({ envioFirmado, emisor, rutEnvia, pemData, ambiente });
+        for (const d of firmados) {
+            await registrarDocumento(db, { idProyecto, tipoDte: d.tipoDte, folio: d.folio, ambiente, envio, montos: d.montos, receptor, detalle: d.detalle, envioFirmado, emitidoPor });
+            registrados.add(d.caso);
+        }
+        return { dryRun: false, envioXml: envioFirmado, trackId: envio.trackId, estadoSii: envio.estadoSii, errorMensaje: envio.errorMensaje, documentos: resumen };
+    } catch (error) {
+        if (!dryRun) {
+            for (const d of documentos.filter((doc) => !registrados.has(doc.caso))) {
+                await registrarFallo(db, { idProyecto, tipoDte: d.tipoDte, folio: d.folio, ambiente, receptor, detalle: d.detalle, error, emitidoPor });
+            }
+        }
+        console.error('[dteService.emitirSetPruebas] Error:', error);
         throw error;
     }
 }

@@ -759,6 +759,46 @@ Para este Set (§5.0-5.11) los CAF a solicitar ya no son solo 33: se necesitan a
 si se aborda también Factura de Compra / Exportación / Liquidación — todo esto aparte del CAF 39
 (Boleta), que sigue su propio trámite independiente (§5.12).
 
+#### 5.0b VIGENTE — Set de Pruebas de Factura obtenido 2026-12-16 (reemplaza al de julio)
+
+Pedido sin sets opcionales: solo **SET BÁSICO (5239166)**, **LIBRO DE VENTAS (5239167)** y **LIBRO
+DE COMPRAS (5239168)**. Plazo: 2 meses desde la descarga (hasta ~2027-02-16). Los sets de julio
+(4959502–4959511, §5.1–5.11) quedan **obsoletos**. Textos del ítem tal cual (con "AFECTO" /
+"SERVICIO EXENTO"); cifras con separador de miles "." en la representación impresa, que además
+debe mostrar los descuentos.
+
+| Caso | Documento | Contenido |
+|---|---|---|
+| 5239166-1 | Factura 33 | Cajón AFECTO 174×3.836; Relleno AFECTO 73×6.398 |
+| 5239166-2 | Factura 33 | Pañuelo AFECTO 829×6.406 desc. 10%; ITEM 2 AFECTO 776×5.456 desc. 25% |
+| 5239166-3 | Factura 33 | Pintura B&W AFECTO 73×7.455; ITEM 2 AFECTO 248×4.204; ITEM 3 SERVICIO EXENTO 1×35.371 |
+| 5239166-4 | Factura 33 | ITEM 1 AFECTO 459×6.491; ITEM 2 AFECTO 194×7.985; ITEM 3 SERVICIO EXENTO 2×6.842; descuento global 24% solo afectos |
+| 5239166-5 | NC 61 | Ref. factura caso 1, CodRef 2 "CORRIGE GIRO DEL RECEPTOR" (sin montos) |
+| 5239166-6 | NC 61 | Ref. factura caso 2, CodRef 3 "DEVOLUCION DE MERCADERIAS": Pañuelo AFECTO 304; ITEM 2 AFECTO 526 (precio y descuento de la factura) |
+| 5239166-7 | NC 61 | Ref. factura caso 3, CodRef 1 "ANULA FACTURA" (copia completa) |
+| 5239166-8 | ND 56 | Ref. NC caso 5, CodRef 1 "ANULA NOTA DE CREDITO ELECTRONICA" (sin montos) |
+
+**Libro de Ventas (5239167):** construirlo con los documentos del Set Básico.
+
+**Libro de Compras (5239168)** — período igual al de ventas; Tipo de Operación COMPRA, ESPECIAL,
+TOTAL, Folio Notificación 2. Factor de proporcionalidad del IVA de uso común: 0,60.
+
+| Tipo | Folio | Observación | Exento | Afecto |
+|---|---|---|---|---|
+| Factura | 234 | Del giro con derecho a crédito | — | 43.315 |
+| Factura electrónica | 32 | Del giro con derecho a crédito | 10.077 | 9.935 |
+| Factura | 781 | Con IVA uso común | — | 30.051 |
+| Nota de crédito | 451 | Descuento a factura 234 | — | 2.863 |
+| Factura electrónica | 67 | Entrega gratuita del proveedor | — | 11.479 |
+| Factura de compra electrónica | 9 | Compra con retención total del IVA | — | 10.303 |
+| Nota de crédito | 211 | Descuento a factura electrónica 32 | — | 7.626 |
+
+Construcción según el ejemplo oficial de LibreDTE (`examples/010-set_pruebas_basico.php`): NmbItem
+con el texto completo, `DescuentoPct` por línea, primera `<Referencia>` con TpoDocRef `SET`,
+FolioRef = folio del propio documento y RazonRef `CASO 5239166-n`; NC/ND sin montos llevan una
+línea de detalle solo con NmbItem (el XSD exige al menos un `<Detalle>`) y `MntTotal` 0. Los 8
+documentos van en un solo `<EnvioDTE>`, en el orden del set.
+
 #### 5.12 VIGENTE — Set de Boleta Electrónica (track de certificación independiente)
 
 > Documento oficial del SII, "SET DE PRUEBA DE BOLETA ELECTRÓNICA DE VENTAS Y SERVICIOS". **Sigue

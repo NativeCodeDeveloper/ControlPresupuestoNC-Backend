@@ -14,7 +14,7 @@
  *    página HTML de error genérica que el SII devuelve cuando el archivo no pasa su chequeo
  *    inicial) con "<STATUS>0</STATUS>" (aceptado) — Number(null) da 0 en JS, así que esto se
  *    verifica explícitamente contra la respuesta real capturada en la primera prueba en vivo.
- * 8. Regresión + nuevo alcance: descuento/recargo global (<DscRcGlobal>) y Nota de Crédito con
+ * 8. Regresión + nuevo alcance: descuento/recargo global (<DscRcgGlobal>) y Nota de Crédito con
  *    Referencia (<Referencia>), agregados para el nuevo Set de Pruebas SII (SET BASICO, casos
  *    4959502-1 a 8) — confirma que una Factura simple no cambia su XML, que el descuento global
  *    calcula bien el neto/IVA, y que una NC sin líneas de detalle (solo referencia) arma y firma
@@ -45,6 +45,8 @@ import { buildCaratula, buildEnvioDte, firmarSetDteEnSitio } from './envioDte.js
 import { generarTimbrePdf417 } from './pdf417.js';
 import { parseUploadResponse, xmlComoBytesIso88591, interpretarEstadoEnvio } from './siiClient.js';
 import { timestampChile, fechaChile } from './fechas.js';
+import { SET_BASICO_5239166, RECEPTOR_SET, armarDocumentosSet } from './setPruebas.js';
+import { validarEnvioDte } from './validarXsd.js';
 
 // Genera un certificado autofirmado + llave, empaquetado como .pfx en memoria, para probar los
 // flujos de firma sin depender del certificado real del usuario.
@@ -393,7 +395,7 @@ console.log('\n[7] Regresión — parseo de la respuesta de enviarSetDte (bug re
 }
 
 // ── 8. Nuevo alcance — descuento/recargo global + Referencia (Nota de Crédito), Set SII 4959502 ──
-console.log('\n[8] Descuento/recargo global (<DscRcGlobal>) + Referencia (<Referencia>) — SET BASICO 4959502');
+console.log('\n[8] Descuento/recargo global (<DscRcgGlobal>) + Referencia (<Referencia>) — SET BASICO 4959502');
 {
     const pemData = generarPfxDePrueba();
     const cafFactura = generarCafDePrueba({ tipoDte: 33, folioDesde: 1, folioHasta: 10 });
@@ -410,7 +412,7 @@ console.log('\n[8] Descuento/recargo global (<DscRcGlobal>) + Referencia (<Refer
         ],
         caf: cafFactura, pemData,
     });
-    check('Factura simple sin descuento global no genera <DscRcGlobal>', !facturaSimple.dteXmlFirmado.includes('<DscRcGlobal>'));
+    check('Factura simple sin descuento global no genera <DscRcgGlobal>', !facturaSimple.dteXmlFirmado.includes('<DscRcgGlobal>'));
     check('Factura simple sin referencias no genera <Referencia>', !facturaSimple.dteXmlFirmado.includes('<Referencia>'));
 
     // 8.2 — Caso 4959502-4: descuento global 15% solo sobre ítems afectos.
@@ -435,31 +437,52 @@ console.log('\n[8] Descuento/recargo global (<DscRcGlobal>) + Referencia (<Refer
         tipoDte: 33, folio: 2, fechaEmision: '2026-07-18', emisor: emisorTest, receptor: receptorTest,
         detalle: detalleCaso4, descuentosGlobales: descuentoGlobalCaso4, caf: cafFactura, pemData,
     });
-    check('el XML incluye <DscRcGlobal> con el descuento aplicado',
-        facturaConDescuentoGlobal.dteXmlFirmado.includes('<DscRcGlobal>') && facturaConDescuentoGlobal.dteXmlFirmado.includes('<TpoValor>%</TpoValor>'));
+    check('el XML incluye <DscRcgGlobal> con el descuento aplicado',
+        facturaConDescuentoGlobal.dteXmlFirmado.includes('<DscRcgGlobal>') && facturaConDescuentoGlobal.dteXmlFirmado.includes('<TpoValor>%</TpoValor>'));
 
-    // 8.3 — Caso 4959502-5: Nota de Crédito que solo corrige texto, sin líneas de detalle, con Referencia.
-    let errorNcSinDetalle = null;
-    let ncSinDetalle;
-    try {
-        ncSinDetalle = buildYFirmarDte({
-            tipoDte: 61, folio: 1, fechaEmision: '2026-07-18', emisor: emisorTest, receptor: receptorTest,
-            detalle: [],
-            referencias: [{ tpoDocRef: 33, folioRef: 1, fchRef: '2026-07-18', codRef: 2, razonRef: 'Corrige giro del receptor' }],
-            caf: cafNc, pemData,
-        });
-    } catch (e) {
-        errorNcSinDetalle = e;
-    }
-    check('una Nota de Crédito con referencia y sin líneas de detalle no lanza error', !errorNcSinDetalle, errorNcSinDetalle?.message);
-    if (ncSinDetalle) {
-        check('el XML incluye <Referencia> con el folio y la razón correctos',
-            ncSinDetalle.dteXmlFirmado.includes('<FolioRef>1</FolioRef>') && ncSinDetalle.dteXmlFirmado.includes('Corrige giro del receptor'));
-        check('el documento igual arma TED y Signature aunque no tenga detalle',
-            ncSinDetalle.dteXmlFirmado.includes('<TED version="1.0">') && ncSinDetalle.dteXmlFirmado.includes('<Signature'));
-    } else {
-        check('<Referencia> / TED / Signature (omitidos por error previo)', false);
-    }
+    // 8.3 — Caso 5239166-5: NC que solo corrige texto. El XSD exige al menos un <Detalle>, así
+    //       que lleva una línea de solo texto (sin QtyItem ni PrcItem) y MntTotal 0.
+    const ncCorrigeTexto = buildYFirmarDte({
+        tipoDte: 61, folio: 1, fechaEmision: '2026-07-18', emisor: emisorTest, receptor: receptorTest,
+        detalle: [{ nombre: 'Cajón AFECTO' }],
+        referencias: [
+            { tpoDocRef: 'SET', folioRef: 1, fchRef: '2026-07-18', razonRef: 'CASO 5239166-5' },
+            { tpoDocRef: 33, folioRef: 1, fchRef: '2026-07-18', codRef: 2, razonRef: 'CORRIGE GIRO DEL RECEPTOR' },
+        ],
+        caf: cafNc, pemData,
+    }).dteXmlFirmado;
+    const lineaNc = ncCorrigeTexto.match(/<Detalle>[\s\S]*?<\/Detalle>/)[0];
+    check('NC que corrige texto: línea sin QtyItem ni PrcItem y MontoItem 0',
+        !lineaNc.includes('<QtyItem>') && !lineaNc.includes('<PrcItem>') && lineaNc.includes('<MontoItem>0</MontoItem>'));
+    check('NC que corrige texto: Totales solo con MntTotal 0',
+        /<Totales>\s*<MntTotal>0<\/MntTotal>\s*<\/Totales>/.test(ncCorrigeTexto));
+    check('referencia SET en la línea 1 y la real en la 2',
+        /<NroLinRef>1<\/NroLinRef>\s*<TpoDocRef>SET<\/TpoDocRef>/.test(ncCorrigeTexto) &&
+        /<NroLinRef>2<\/NroLinRef>\s*<TpoDocRef>33<\/TpoDocRef>/.test(ncCorrigeTexto));
+    check('una NC sin ninguna línea de detalle se rechaza (el XSD exige al menos un <Detalle>)', (() => {
+        try {
+            buildYFirmarDte({ tipoDte: 61, folio: 2, fechaEmision: '2026-07-18', emisor: emisorTest, receptor: receptorTest, detalle: [],
+                referencias: [{ tpoDocRef: 33, folioRef: 1, fchRef: '2026-07-18', codRef: 2, razonRef: 'x' }], caf: cafNc, pemData });
+            return false;
+        } catch (e) { return e instanceof DatosDteInvalidosError; }
+    })());
+
+    // 8.5 — Caso 5239166-2: descuento por línea en porcentaje (DescuentoPct + DescuentoMonto).
+    const detalleCaso2 = [
+        { nombre: 'Pañuelo AFECTO', cantidad: 829, precioUnitario: 6406, descuentoPct: 10 },
+        { nombre: 'ITEM 2 AFECTO', cantidad: 776, precioUnitario: 5456, descuentoPct: 25 },
+    ];
+    const brutoPanuelo = 829 * 6406;
+    const descPanuelo = Math.round(brutoPanuelo * 0.10);
+    const xmlCaso2 = buildYFirmarDte({ tipoDte: 33, folio: 4, fechaEmision: '2026-07-18', emisor: emisorTest, receptor: receptorTest,
+        detalle: detalleCaso2, caf: cafFactura, pemData }).dteXmlFirmado;
+    check('descuento por % genera DescuentoPct y DescuentoMonto redondeado',
+        xmlCaso2.includes('<DescuentoPct>10</DescuentoPct>') && xmlCaso2.includes(`<DescuentoMonto>${descPanuelo}</DescuentoMonto>`));
+    check('MontoItem = bruto - descuento', xmlCaso2.includes(`<MontoItem>${brutoPanuelo - descPanuelo}</MontoItem>`));
+    const montosCaso2 = computeMontosFactura(detalleCaso2);
+    const netoCaso2 = (brutoPanuelo - descPanuelo) + (776 * 5456 - Math.round(776 * 5456 * 0.25));
+    check('el neto de la factura suma los MontoItem ya descontados', montosCaso2.montoNeto === netoCaso2,
+        `obtenido ${montosCaso2.montoNeto}, esperado ${netoCaso2}`);
 
     // 8.4 — Una Factura normal (sin referencias) sigue rechazando detalle vacío — no se relajó de más.
     check('una Factura sin referencias sigue rechazando detalle vacío', (() => {
@@ -661,6 +684,42 @@ console.log('\n[13] Estado del envío: EPR no significa aceptado');
     check('estados intermedios (REC, SOK, FOK) siguen como enviado', ['REC', 'SOK', 'FOK'].every((e) => interpretarEstadoEnvio({ estado: e }) === 'enviado'));
     check('RFR (error de firma del envío) queda rechazado', interpretarEstadoEnvio({ estado: 'RFR' }) === 'rechazado');
     check('un error de consulta (-11) no cierra el documento', interpretarEstadoEnvio({ estado: '-11' }) === 'enviado');
+}
+
+// ── 14. Set Básico 5239166 completo: 8 documentos en un sobre, validado contra el XSD oficial ──
+console.log('\n[14] Set Básico 5239166 completo, validado contra EnvioDTE_v10.xsd');
+{
+    const pemData = generarPfxDePrueba();
+    const cafs = new Map([33, 56, 61].map((t) => [t, generarCafDePrueba({ tipoDte: t, folioDesde: 1, folioHasta: 10 })]));
+    const siguiente = new Map([[33, 1], [56, 1], [61, 1]]);
+    const folioPorCaso = new Map(SET_BASICO_5239166.map((c) => {
+        const folio = siguiente.get(c.tipoDte);
+        siguiente.set(c.tipoDte, folio + 1);
+        return [c.caso, folio];
+    }));
+    const docs = armarDocumentosSet(SET_BASICO_5239166, folioPorCaso, '2026-12-16');
+
+    check('referencia de la NC caso 6 apunta a la factura del caso 2 con CodRef 3',
+        docs[5].referencias[1].tpoDocRef === 33 && docs[5].referencias[1].folioRef === folioPorCaso.get('5239166-2') && docs[5].referencias[1].codRef === 3);
+    check('la ND caso 8 apunta a la NC del caso 5 (tipo 61)', docs[7].referencias[1].tpoDocRef === 61 && docs[7].referencias[1].folioRef === folioPorCaso.get('5239166-5'));
+
+    const firmados = docs.map((d) => {
+        validarDatosDte({ tipoDte: d.tipoDte, emisor: EMISOR_PRUEBA, receptor: RECEPTOR_SET, detalle: d.detalle, referencias: d.referencias });
+        const { documentoId, documentoXml, montos } = buildDte({ ...d, fechaEmision: '2026-12-16', emisor: EMISOR_PRUEBA, receptor: RECEPTOR_SET, caf: cafs.get(d.tipoDte) });
+        return { tipoDte: d.tipoDte, montos, dteXmlFirmado: firmarDte({ documentoId, documentoXml }, pemData) };
+    });
+    check('los 8 casos pasan validarDatosDte y se arman', firmados.length === 8);
+    check('NC caso 5 y ND caso 8 quedan con total 0', firmados[4].montos.montoTotal === 0 && firmados[7].montos.montoTotal === 0);
+    check('NC caso 7 (anula) tiene el mismo total que la factura del caso 3', firmados[6].montos.montoTotal === firmados[2].montos.montoTotal);
+
+    const { envioXmlSinFirmar } = buildEnvioDte({ rutEmisor: EMISOR_PRUEBA.rut, rutEnvia: '19169587-9', fchResol: '2026-07-18', documentos: firmados, envioId: 'SetDocPruebas' });
+    const envio = firmarSetDteEnSitio(envioXmlSinFirmar, 'SetDocPruebas', pemData);
+    check('la carátula cuenta 4 facturas, 3 NC y 1 ND',
+        /<TpoDTE>33<\/TpoDTE>\s*<NroDTE>4<\/NroDTE>/.test(envio) && /<TpoDTE>61<\/TpoDTE>\s*<NroDTE>3<\/NroDTE>/.test(envio) && /<TpoDTE>56<\/TpoDTE>\s*<NroDTE>1<\/NroDTE>/.test(envio));
+
+    const xsd = validarEnvioDte(envio);
+    if (!xsd.disponible) console.log('  - validación XSD omitida: xmllint no está instalado en esta máquina');
+    else check('el sobre completo es válido contra EnvioDTE_v10.xsd (DTE_v10 2026-02-06)', xsd.ok, xsd.errores.slice(0, 5).join(' | '));
 }
 
 console.log(`\n${failed === 0 ? '✅ Todas las verificaciones pasaron.' : `❌ ${failed} verificación(es) fallaron.`}\n`);

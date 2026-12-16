@@ -8,7 +8,7 @@ import { timestampChile } from './fechas.js';
 // Electrónicos" v2.5 (2026-02).
 //
 // Alcance actual: boleta/factura afecta simple, servicios (sin ticket de espectáculo, sin
-// exportación); factura además soporta descuento/recargo global (<DscRcGlobal>, solo sobre el
+// exportación); factura además soporta descuento/recargo global (<DscRcgGlobal>, solo sobre el
 // neto afecto) y Nota de Crédito/Débito con referencia a otro documento (<Referencia>). Cubre lo
 // que NativeCode necesita para facturar sus propios servicios y el Set de Pruebas del SII
 // (SET BASICO). Sin Guía de Despacho, Factura Exenta, Exportación, Liquidación ni Factura de
@@ -35,6 +35,34 @@ function normalizeRut(value) {
 }
 
 /**
+ * Calcula una línea de detalle. Única fuente de verdad para los montos de la línea: la usan tanto
+ * los totales (computeMontos*) como el XML (buildDetalle), así nunca pueden divergir.
+ *
+ * - Sin `precioUnitario` la línea es solo texto (ej. NC que corrige giro, caso 5239166-5): no
+ *   lleva QtyItem ni PrcItem y su MontoItem es 0. El XSD exige al menos un <Detalle> aunque el
+ *   documento no tenga montos.
+ * - Descuento: `descuentoPct` (DescuentoPct, se calcula el monto) o `descuentoMonto` directo.
+ *   Redondeo como LibreDTE: bruto = round(qty × precio), descuento = round(bruto × pct / 100).
+ *
+ * @param {{ cantidad?: number, precioUnitario?: number, descuentoPct?: number, descuentoMonto?: number }} linea
+ * @returns {{ soloTexto: boolean, cantidad: number, precioUnitario: number, descuentoPct: number, descuentoMonto: number, montoItem: number }}
+ */
+export function calcularLinea(linea) {
+    const soloTexto = linea.precioUnitario === undefined || linea.precioUnitario === null || linea.precioUnitario === '';
+    if (soloTexto) {
+        return { soloTexto, cantidad: 0, precioUnitario: 0, descuentoPct: 0, descuentoMonto: 0, montoItem: 0 };
+    }
+    const cantidad = Number(linea.cantidad ?? 1) || 0;
+    const precioUnitario = Number(linea.precioUnitario) || 0;
+    const bruto = Math.round(cantidad * precioUnitario);
+    const descuentoPct = Number(linea.descuentoPct) || 0;
+    const descuentoMonto = descuentoPct
+        ? Math.round(bruto * (descuentoPct / 100))
+        : Math.round(Number(linea.descuentoMonto) || 0);
+    return { soloTexto, cantidad, precioUnitario, descuentoPct, descuentoMonto, montoItem: bruto - descuentoMonto };
+}
+
+/**
  * Calcula los montos de una Boleta (39): los precios de línea vienen brutos (con IVA incluido),
  * salvo que la línea esté marcada exenta (indExe=1). MntNeto se obtiene dividiendo el bruto
  * afecto por (1 + tasa IVA) — Formato Boletas v4.00, campo 21 <PrcItem> y 29 <MntNeto>.
@@ -43,12 +71,9 @@ export function computeMontosBoleta(detalle, tasaIva = 0.19) {
     let brutoAfecto = 0;
     let montoExento = 0;
     for (const linea of detalle) {
-        const cantidad = Number(linea.cantidad) || 0;
-        const precioUnitario = Number(linea.precioUnitario) || 0;
-        const descuento = Number(linea.descuentoMonto) || 0;
-        const montoLinea = Math.round(cantidad * precioUnitario - descuento);
-        if (linea.indExe === 1) montoExento += montoLinea;
-        else brutoAfecto += montoLinea;
+        const { montoItem } = calcularLinea(linea);
+        if (linea.indExe === 1) montoExento += montoItem;
+        else brutoAfecto += montoItem;
     }
     const montoNeto = Math.round(brutoAfecto / (1 + tasaIva));
     const iva = brutoAfecto - montoNeto;
@@ -59,7 +84,7 @@ export function computeMontosBoleta(detalle, tasaIva = 0.19) {
 /**
  * Factura (33) / Nota de Crédito/Débito (61/56): precios de línea son netos (sin IVA); IVA se
  * calcula sobre el neto. `descuentosGlobales` (opcional, default sin efecto) aplica cada ajuste
- * sobre el neto afecto acumulado, antes del IVA — Formato DTE v2.5 <DscRcGlobal>. Ej.: Set de
+ * sobre el neto afecto acumulado, antes del IVA — Formato DTE v2.5 <DscRcgGlobal>. Ej.: Set de
  * Pruebas SII caso 4959502-4, "descuento global 15% solo sobre ítems afectos".
  * @param {Array} descuentosGlobales - [{ tpoMov: 'D'|'R', tpoValor: '%'|'$', valorDR }]
  */
@@ -67,12 +92,9 @@ export function computeMontosFactura(detalle, tasaIva = 0.19, descuentosGlobales
     let montoNeto = 0;
     let montoExento = 0;
     for (const linea of detalle) {
-        const cantidad = Number(linea.cantidad) || 0;
-        const precioUnitario = Number(linea.precioUnitario) || 0;
-        const descuento = Number(linea.descuentoMonto) || 0;
-        const montoLinea = Math.round(cantidad * precioUnitario - descuento);
-        if (linea.indExe === 1) montoExento += montoLinea;
-        else montoNeto += montoLinea;
+        const { montoItem } = calcularLinea(linea);
+        if (linea.indExe === 1) montoExento += montoItem;
+        else montoNeto += montoItem;
     }
     for (const global of descuentosGlobales) {
         const valor = Number(global.valorDR) || 0;
@@ -127,24 +149,24 @@ function buildEncabezado({ tipoDte, folio, fechaEmision, fechaVencimiento, emiso
     return `<Encabezado>\n${idDoc}${emisorXml}${receptorXml}${totalesXml}</Encabezado>\n`;
 }
 
+// Orden de los elementos según DTE_v10.xsd: NroLinDet, IndExe, NmbItem, DscItem, QtyItem,
+// UnmdItem, PrcItem, DescuentoPct, DescuentoMonto, MontoItem.
 function buildDetalle(detalle) {
     return detalle
         .map((linea, i) => {
-            const cantidad = Number(linea.cantidad) || 0;
-            const precioUnitario = Number(linea.precioUnitario) || 0;
-            const descuento = Number(linea.descuentoMonto) || 0;
-            const montoItem = Math.round(cantidad * precioUnitario - descuento);
+            const l = calcularLinea(linea);
             return (
                 `<Detalle>\n` +
                 tag('NroLinDet', i + 1) +
                 (linea.indExe ? tag('IndExe', linea.indExe) : '') +
                 tag('NmbItem', escapeXml(linea.nombre, 80)) +
                 (linea.descripcion ? tag('DscItem', escapeXml(linea.descripcion, 1000)) : '') +
-                tag('QtyItem', cantidad) +
+                (l.soloTexto ? '' : tag('QtyItem', l.cantidad)) +
                 (linea.unidadMedida ? tag('UnmdItem', escapeXml(linea.unidadMedida, 4)) : '') +
-                tag('PrcItem', precioUnitario) +
-                (descuento ? tag('DescuentoMonto', descuento) : '') +
-                tag('MontoItem', montoItem) +
+                (l.soloTexto ? '' : tag('PrcItem', l.precioUnitario)) +
+                (l.descuentoPct ? tag('DescuentoPct', l.descuentoPct) : '') +
+                (l.descuentoMonto ? tag('DescuentoMonto', l.descuentoMonto) : '') +
+                tag('MontoItem', l.montoItem) +
                 `</Detalle>\n`
             );
         })
@@ -152,25 +174,25 @@ function buildDetalle(detalle) {
 }
 
 /**
- * Descuento/recargo global (Formato DTE v2.5 <DscRcGlobal>) — cero o más bloques <DR>. Devuelve
- * '' si no hay descuentos globales, para no alterar el XML de documentos que no los usan.
+ * Descuento/recargo global (<DscRcgGlobal>, con "g" de recargo). Según DTE_v10.xsd cada descuento
+ * es su propio <DscRcgGlobal> (hasta 20), con los campos directamente adentro; no hay elemento
+ * contenedor. Devuelve '' si no hay descuentos globales.
  * @param {Array} descuentosGlobales - [{ tpoMov: 'D'|'R', glosaDR, tpoValor: '%'|'$', valorDR, indExeDR }]
  */
-function buildDscRcGlobal(descuentosGlobales) {
+function buildDscRcgGlobal(descuentosGlobales) {
     if (!descuentosGlobales || descuentosGlobales.length === 0) return '';
-    const drs = descuentosGlobales
+    return descuentosGlobales
         .map((g, i) =>
-            `<DR>\n` +
+            `<DscRcgGlobal>\n` +
             tag('NroLinDR', i + 1) +
             tag('TpoMov', g.tpoMov) +
-            (g.glosaDR ? tag('GlosaDR', escapeXml(g.glosaDR, 40)) : '') +
+            (g.glosaDR ? tag('GlosaDR', escapeXml(g.glosaDR, 45)) : '') +
             tag('TpoValor', g.tpoValor) +
             tag('ValorDR', g.valorDR) +
             (g.indExeDR ? tag('IndExeDR', g.indExeDR) : '') +
-            `</DR>\n`
+            `</DscRcgGlobal>\n`
         )
         .join('');
-    return `<DscRcGlobal>\n${drs}</DscRcGlobal>\n`;
 }
 
 /**
@@ -240,11 +262,10 @@ export function validarDatosDte({ tipoDte, emisor, receptor, detalle, referencia
     const falta = (valor) => valor === undefined || valor === null || String(valor).trim() === '';
 
 
-    if (!Array.isArray(detalle)) faltantes.push('detalle debe ser un arreglo');
-    else if (detalle.length === 0 && referencias.length === 0) {
-        // Una NC/ND que solo corrige texto o anula puede venir sin líneas, pero con referencia.
-        faltantes.push('al menos una línea de detalle o una referencia');
-    }
+    // El XSD exige al menos un <Detalle> incluso en NC/ND sin montos (van con una línea de solo
+    // texto, ver calcularLinea), y cada línea necesita NmbItem.
+    if (!Array.isArray(detalle) || detalle.length === 0) faltantes.push('al menos una línea de detalle');
+    else if (detalle.some((linea) => falta(linea?.nombre))) faltantes.push('nombre en todas las líneas de detalle');
 
     for (const [campo, etiqueta] of [['rut', 'RUT'], ['razonSocial', 'razón social'], ['giro', 'giro'], ['direccion', 'dirección'], ['comuna', 'comuna']]) {
         if (falta(emisor?.[campo])) faltantes.push(`emisor: ${etiqueta}`);
@@ -316,7 +337,7 @@ export function buildDte({ tipoDte, folio, fechaEmision, fechaVencimiento, emiso
 
     const encabezado = buildEncabezado({ tipoDte, folio, fechaEmision, fechaVencimiento, emisor: emisorNorm, receptor: receptorNorm, montos });
     const detalleXml = buildDetalle(detalle);
-    const dscRcGlobalXml = buildDscRcGlobal(descuentosGlobales);
+    const dscRcgGlobalXml = buildDscRcgGlobal(descuentosGlobales);
     const referenciaXml = buildReferencia(referencias);
 
     // xmlns declarado directamente aquí (no solo en el <DTE> que lo envuelve) -- el elemento
@@ -325,7 +346,7 @@ export function buildDte({ tipoDte, folio, fechaEmision, fechaVencimiento, emiso
         `<Documento xmlns="http://www.sii.cl/SiiDte" ID="${documentoId}">\n` +
         encabezado +
         detalleXml +
-        dscRcGlobalXml +
+        dscRcgGlobalXml +
         referenciaXml +
         `${ted}\n` +
         tag('TmstFirma', timestamp) +
