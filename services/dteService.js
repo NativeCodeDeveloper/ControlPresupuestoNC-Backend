@@ -140,25 +140,39 @@ async function enviarSobre({ envioFirmado, emisor, rutEnvia, pemData, ambiente }
     };
 }
 
-/** Inserta un documento emitido en dte_documentos y lo enlaza con su folio consumido. */
+/**
+ * Registra un documento emitido en dte_documentos y lo enlaza con su folio consumido.
+ *
+ * dte_documentos tiene una fila por (tipo, folio, ambiente). Si el folio tiene un intento previo
+ * que el SII nunca recibió (sin Track ID, ver registrarFallo), esa fila se actualiza en vez de
+ * insertar otra; un folio que ya tiene Track ID nunca se pisa (el INSERT falla por la clave única).
+ */
 async function registrarDocumento(db, { idProyecto, idPago = null, tipoDte, folio, ambiente, envio, montos, receptor, detalle, envioFirmado, emitidoPor }) {
-    const insertResult = await db.ejecutarQuery(
-        `INSERT INTO dte_documentos
-            (id_proyecto, id_pago, tipo_dte, folio, ambiente, track_id, estado_sii,
-             monto_neto, monto_iva, monto_exento, monto_total,
-             receptor_rut, receptor_nombre, detalle_json, xml_firmado, error_mensaje, emitido_por)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [
-            idProyecto, idPago, tipoDte, folio, ambiente, envio.trackId, envio.estadoSii,
-            montos.montoNeto, montos.iva, montos.montoExento, montos.montoTotal,
-            receptor.rut || null, receptor.nombre || null, JSON.stringify(detalle), envioFirmado, envio.errorMensaje, emitidoPor,
-        ]
+    const valores = {
+        id_proyecto: idProyecto, id_pago: idPago, tipo_dte: tipoDte, folio, ambiente,
+        track_id: envio.trackId, estado_sii: envio.estadoSii,
+        monto_neto: montos.montoNeto, monto_iva: montos.iva, monto_exento: montos.montoExento, monto_total: montos.montoTotal,
+        receptor_rut: receptor.rut || null, receptor_nombre: receptor.nombre || null,
+        detalle_json: JSON.stringify(detalle), xml_firmado: envioFirmado, error_mensaje: envio.errorMensaje,
+        emitido_por: emitidoPor, activo: 1,
+    };
+    const [intentoPrevio] = await db.ejecutarQuery(
+        'SELECT id FROM dte_documentos WHERE tipo_dte = ? AND folio = ? AND ambiente = ? AND track_id IS NULL',
+        [tipoDte, folio, ambiente]
     );
+
+    let idDte;
+    if (intentoPrevio) {
+        await db.ejecutarQuery('UPDATE dte_documentos SET ? WHERE id = ?', [valores, intentoPrevio.id]);
+        idDte = intentoPrevio.id;
+    } else {
+        idDte = (await db.ejecutarQuery('INSERT INTO dte_documentos SET ?', [valores])).insertId;
+    }
     await db.ejecutarQuery(
         'UPDATE dte_folios_consumidos SET id_dte_documento = ? WHERE tipo_dte = ? AND folio = ? AND ambiente = ?',
-        [insertResult.insertId, tipoDte, folio, ambiente]
+        [idDte, tipoDte, folio, ambiente]
     );
-    return insertResult.insertId;
+    return idDte;
 }
 
 /** Registra un folio reservado cuyo envío falló (el folio no se puede reutilizar). */
@@ -205,6 +219,7 @@ export async function emitirDte({ idProyecto, idPago = null, tipoDte, emisor, re
     const db = DataBase.getInstance();
     const pemData = cargarCertificado();
     const [{ folio, idCaf }] = await db.withTransaction((conn) => reservarFolios(conn, tipoDte, ambiente, 1));
+    let envio = null;
 
     try {
         const caf = await cargarCafPorId(idCaf);
@@ -215,12 +230,18 @@ export async function emitirDte({ idProyecto, idPago = null, tipoDte, emisor, re
             documentos: [{ tipoDte, dteXmlFirmado: firmarDte({ documentoId, documentoXml }, pemData) }],
             emisor, pemData, fchResolCertificacion: caf.fechaAutorizacion, ambiente, envioId: `SetDoc${documentoId}`,
         });
-        const envio = await enviarSobre({ envioFirmado, emisor, rutEnvia, pemData, ambiente });
+        envio = await enviarSobre({ envioFirmado, emisor, rutEnvia, pemData, ambiente });
+        console.log(`[dteService.emitirDte] SII status=${envio.status} trackId=${envio.trackId} tipo=${tipoDte} folio=${folio}`);
         const idDte = await registrarDocumento(db, { idProyecto, idPago, tipoDte, folio, ambiente, envio, montos, receptor, detalle, envioFirmado, emitidoPor });
 
         return { ok: envio.estadoSii === 'enviado', idDte, folio, trackId: envio.trackId, estadoSii: envio.estadoSii, montos, errorMensaje: envio.errorMensaje };
     } catch (error) {
-        await registrarFallo(db, { idProyecto, idPago, tipoDte, folio, ambiente, receptor, detalle, error, emitidoPor });
+        if (envio?.trackId) {
+            // El SII ya tiene el documento: no es un fallo de emisión, solo del registro local.
+            error.message = `Enviado al SII con Track ID ${envio.trackId}, pero falló el registro local: ${error.message}`;
+        } else {
+            await registrarFallo(db, { idProyecto, idPago, tipoDte, folio, ambiente, receptor, detalle, error, emitidoPor });
+        }
         console.error('[dteService.emitirDte] Error:', error);
         throw error;
     }
@@ -289,11 +310,20 @@ export async function emitirSetPruebas({ casos, emisor, receptor, idProyecto, am
         const resumen = firmados.map(({ caso, tipoDte, folio, montos }) => ({ caso, tipoDte, folio, montoTotal: montos.montoTotal }));
         if (dryRun) return { dryRun: true, envioXml: envioFirmado, documentos: resumen };
 
-        // 4. Enviar y registrar cada documento con el mismo Track ID.
+        // 4. Enviar y registrar cada documento con el mismo Track ID. El Track ID va al log apenas
+        //    llega: si el registro fallara después, el envío ya existe en el SII y no se debe perder.
         const envio = await enviarSobre({ envioFirmado, emisor, rutEnvia, pemData, ambiente });
-        for (const d of firmados) {
-            await registrarDocumento(db, { idProyecto, tipoDte: d.tipoDte, folio: d.folio, ambiente, envio, montos: d.montos, receptor, detalle: d.detalle, envioFirmado, emitidoPor });
-            registrados.add(d.caso);
+        console.log(`[dteService.emitirSetPruebas] SII status=${envio.status} trackId=${envio.trackId} (${firmados.length} documentos)`);
+        try {
+            for (const d of firmados) {
+                await registrarDocumento(db, { idProyecto, tipoDte: d.tipoDte, folio: d.folio, ambiente, envio, montos: d.montos, receptor, detalle: d.detalle, envioFirmado, emitidoPor });
+                registrados.add(d.caso);
+            }
+        } catch (error) {
+            // El SII ya tiene el envío: no registrar como fallo (los folios SÍ se usaron).
+            documentos.forEach((d) => registrados.add(d.caso));
+            error.message = `Enviado al SII con Track ID ${envio.trackId}, pero falló el registro local: ${error.message}`;
+            throw error;
         }
         return { dryRun: false, envioXml: envioFirmado, trackId: envio.trackId, estadoSii: envio.estadoSii, errorMensaje: envio.errorMensaje, documentos: resumen };
     } catch (error) {
