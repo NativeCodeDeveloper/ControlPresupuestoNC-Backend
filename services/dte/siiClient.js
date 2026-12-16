@@ -1,9 +1,12 @@
+import https from 'https';
+import crypto from 'crypto';
 import { signWholeDocument } from './signXml.js';
 
 // Cliente de los webservices del SII para factura electrónica (no Boleta, que usa API REST):
 //   - Autenticación: CrSeed.jws (semilla) + GetTokenFromSeed.jws (token).
 //   - Envío: POST multipart a /cgi_dte/UPL/DTEUpload (manual OI2003_UPDTE_MDE).
-//   - Estado: QueryEstUp.jws (contadores del envío) y wsDTECorreo (reenvío del correo de resultado).
+//   - Estado: QueryEstUp.jws (contadores del envío), QueryEstDte.jws (un documento puntual) y
+//     wsDTECorreo (reenvío del correo de resultado).
 // Todo probado contra maullin.sii.cl (certificación). Ver docs/INTEGRACION_DTE.md §4.1.
 
 const SII_HOSTS = {
@@ -172,31 +175,100 @@ export function xmlComoBytesIso88591(xmlString) {
  * @returns {Promise<{ status: number|null, trackId: string|null, raw: string }>}
  */
 export async function enviarSetDte({ envioXmlFirmado, rutEnvia, dvEnvia, rutCompania, dvCompania, token, ambiente = 'certificacion' }) {
-    const host = SII_HOSTS[ambiente];
-    const url = `https://${host}/cgi_dte/UPL/DTEUpload`;
-
-    const form = new FormData();
-    form.append('rutSender', rutEnvia);
-    form.append('dvSender', dvEnvia);
-    form.append('rutCompany', rutCompania);
-    form.append('dvCompany', dvCompania);
-    // Bytes ISO-8859-1 reales, como declara el prólogo: `new Blob([string])` codificaría en UTF-8
-    // y las tildes/ñ llegarían corruptas al SII, rompiendo la firma (bug #9, INTEGRACION_DTE.md).
-    form.append('archivo', new Blob([xmlComoBytesIso88591(envioXmlFirmado)], { type: 'text/xml' }), 'EnvioDTE.xml');
-
-    const res = await fetch(url, {
-        method: 'POST',
+    const { status: httpStatus, text } = await postMultipartConexionNueva(`https://${SII_HOSTS[ambiente]}/cgi_dte/UPL/DTEUpload`, {
+        campos: { rutSender: rutEnvia, dvSender: dvEnvia, rutCompany: rutCompania, dvCompany: dvCompania },
+        // Bytes ISO-8859-1 reales, como declara el prólogo: en UTF-8 las tildes/ñ llegarían
+        // corruptas al SII y romperían la firma (bug #9, INTEGRACION_DTE.md).
+        archivo: { campo: 'archivo', nombre: 'EnvioDTE.xml', tipo: 'text/xml', datos: xmlComoBytesIso88591(envioXmlFirmado) },
         headers: {
             Cookie: `TOKEN=${token}`,
             // "PROG 1.0" en el User-Agent hace que el SII responda XML (STATUS/TRACKID) en vez
             // de la página HTML para navegadores (manual OI2003_UPDTE_MDE, figura 2.3).
             'User-Agent': 'Mozilla/4.0 (compatible; PROG 1.0; Windows NT 5.0)',
         },
-        body: form,
     });
-    const text = await res.text();
     const { status, trackId } = parseUploadResponse(text);
-    return { status, trackId, raw: text };
+    return { status, trackId, httpStatus, raw: text };
+}
+
+/**
+ * POST multipart/form-data por una conexión TLS NUEVA (agent: false, sin keep-alive).
+ *
+ * Por qué no `fetch`: reutiliza la conexión abierta al pedir el token (mismo host) y el SII la
+ * cierra a mitad de la subida ("SocketError: other side closed", sin respuesta ni Track ID). Pasó
+ * dos veces (folio 33 #2 el 2026-12-15 y el Set Básico el 2026-12-16); en ambos casos el SII
+ * confirmó con QueryEstDte que no recibió nada ("FAU - DTE No Recibido").
+ *
+ * @param {string} url
+ * @param {{ campos: Object<string,string>, archivo: { campo: string, nombre: string, tipo: string, datos: Buffer }, headers: Object }} params
+ * @returns {Promise<{ status: number, text: string }>}
+ */
+export function postMultipartConexionNueva(url, { campos, archivo, headers }) {
+    const boundary = `----NativeCodeDTE${crypto.randomBytes(12).toString('hex')}`;
+    const partes = Object.entries(campos).map(([nombre, valor]) =>
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${nombre}"\r\n\r\n${valor}\r\n`, 'latin1'));
+    partes.push(
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${archivo.campo}"; filename="${archivo.nombre}"\r\nContent-Type: ${archivo.tipo}\r\n\r\n`, 'latin1'),
+        archivo.datos,
+        Buffer.from(`\r\n--${boundary}--\r\n`, 'latin1'),
+    );
+    const cuerpo = Buffer.concat(partes);
+
+    return new Promise((resolve, reject) => {
+        const req = https.request(url, {
+            method: 'POST',
+            agent: false,
+            headers: {
+                ...headers,
+                'Content-Type': `multipart/form-data; boundary=${boundary}`,
+                'Content-Length': cuerpo.length,
+                Connection: 'close',
+            },
+            timeout: 120_000,
+        }, (res) => {
+            const trozos = [];
+            res.on('data', (t) => trozos.push(t));
+            res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(trozos).toString('latin1') }));
+            res.on('error', reject);
+        });
+        req.on('timeout', () => req.destroy(new Error('El SII no respondió en 120 s')));
+        req.on('error', reject);
+        req.end(cuerpo);
+    });
+}
+
+/**
+ * Estado de UN documento en el SII (QueryEstDte.jws). Sirve para saber si un documento llegó,
+ * por ejemplo tras un envío que falló sin Track ID: "FAU" = no recibido (el folio sigue libre en
+ * el SII), "DOK" = recibido y los datos cuadran, "DNK" = recibido con datos distintos.
+ * @param {Object} params
+ * @param {string} params.rutConsultante - RUT sin DV de quien consulta (titular del certificado)
+ * @param {string} params.dvConsultante
+ * @param {string} params.rutCompania
+ * @param {string} params.dvCompania
+ * @param {string} params.rutReceptor
+ * @param {string} params.dvReceptor
+ * @param {number} params.tipoDte
+ * @param {number} params.folio
+ * @param {string} params.fechaEmision - AAAA-MM-DD
+ * @param {number} params.montoTotal
+ * @param {string} params.token
+ * @param {'certificacion'|'produccion'} [params.ambiente]
+ * @returns {Promise<{ estado: string|null, glosa: string|null, raw: string }>}
+ */
+export async function consultarEstadoDte({ rutConsultante, dvConsultante, rutCompania, dvCompania, rutReceptor, dvReceptor, tipoDte, folio, fechaEmision, montoTotal, token, ambiente = 'certificacion' }) {
+    const [anio, mes, dia] = fechaEmision.split('-');
+    const body =
+        `<getEstDte xmlns="${SOAP_NS}">` +
+        `<RutConsultante>${rutConsultante}</RutConsultante><DvConsultante>${dvConsultante}</DvConsultante>` +
+        `<RutCompania>${rutCompania}</RutCompania><DvCompania>${dvCompania}</DvCompania>` +
+        `<RutReceptor>${rutReceptor}</RutReceptor><DvReceptor>${dvReceptor}</DvReceptor>` +
+        `<TipoDte>${tipoDte}</TipoDte><FolioDte>${folio}</FolioDte>` +
+        `<FechaEmisionDte>${dia}${mes}${anio}</FechaEmisionDte><MontoDte>${montoTotal}</MontoDte>` +
+        `<Token>${token}</Token></getEstDte>`;
+    const soapResponse = await soapCall(`https://${SII_HOSTS[ambiente]}/DTEWS/QueryEstDte.jws`, body, '');
+    const raw = decodeXmlEntities(extractTag(soapResponse, 'getEstDteReturn') || '');
+    return { estado: extractTag(raw, 'ESTADO'), glosa: extractTag(raw, 'GLOSA_ESTADO') || extractTag(raw, 'GLOSA_ERR'), raw };
 }
 
 /**
