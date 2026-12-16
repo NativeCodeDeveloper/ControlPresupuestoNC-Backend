@@ -90,8 +90,9 @@ async function reservarFolio(conn, tipoDte, ambiente) {
  * @param {Object} params.emisor - { rut, razonSocial, giro, direccion, comuna, acteco }
  * @param {Object} params.receptor - { rut, nombre, giro, direccion, comuna }
  * @param {Array}  params.detalle
- * @param {Array}  [params.referencias] - ver dteXml.buildReferencia. Obligatoria en NC/ND; en el
- *   Set de Pruebas la primera es { tpoDocRef: 'SET', folioRef: 0, razonRef: 'CASO 4959502-1' }.
+ * @param {Array}  [params.referencias] - ver dteXml.buildReferencia. Obligatoria en NC/ND. En el
+ *   Set de Pruebas la primera línea es { tpoDocRef: 'SET', razonRef: 'CASO 4959502-1', ... } y las
+ *   referencias reales van desde la segunda (el instructivo no define qué va en FolioRef ahí).
  * @param {Array}  [params.descuentosGlobales] - ver dteXml.computeMontosFactura
  * @param {string} [params.fechaVencimiento]
  * @param {'certificacion'|'produccion'} [params.ambiente]
