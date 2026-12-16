@@ -68,6 +68,9 @@ export default class DteController {
 
             return res.status(resultado.ok ? 201 : 502).json(resultado);
         } catch (error) {
+            if (error.name === 'DatosDteInvalidosError') {
+                return res.status(400).json({ message: error.message, faltantes: error.faltantes });
+            }
             console.error('[DteController.emitir]', error);
             return res.status(500).json({ message: 'Error al emitir el documento tributario', detalle: error.message });
         }

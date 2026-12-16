@@ -2,7 +2,7 @@ import fs from 'fs';
 import DataBase from '../config/Database.js';
 import { parseCaf } from './dte/ted.js';
 import { pfxToPem, extraerRutCertificado } from './dte/signXml.js';
-import { buildDte, firmarDte } from './dte/dteXml.js';
+import { buildDte, firmarDte, validarDatosDte } from './dte/dteXml.js';
 import { buildEnvioDte, firmarSetDteEnSitio } from './dte/envioDte.js';
 import * as siiClient from './dte/siiClient.js';
 import { fechaChile } from './dte/fechas.js';
@@ -95,6 +95,9 @@ async function reservarFolio(conn, tipoDte, ambiente) {
  * @param {string} [params.emitidoPor] - id de usuario Clerk
  */
 export async function emitirDte({ idProyecto, idPago = null, tipoDte, emisor, receptor, detalle, fechaVencimiento, ambiente = 'certificacion', emitidoPor = null }) {
+    // Validar antes de reservar: un folio reservado no se puede reutilizar aunque el envío falle.
+    validarDatosDte({ tipoDte, emisor, receptor, detalle });
+
     const db = DataBase.getInstance();
     const pemData = cargarCertificado();
 

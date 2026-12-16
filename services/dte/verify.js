@@ -40,7 +40,7 @@ import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import xpath from 'xpath';
 import { canonicalizeSiiTed, buildTedDatos, signTed, verifyTed, escapeTedText } from './ted.js';
 import { pfxToPem, signDocumento } from './signXml.js';
-import { buildDte, buildYFirmarDte, firmarDte, computeMontosBoleta, computeMontosFactura } from './dteXml.js';
+import { buildDte, buildYFirmarDte, firmarDte, validarDatosDte, DatosDteInvalidosError, computeMontosBoleta, computeMontosFactura } from './dteXml.js';
 import { buildCaratula, buildEnvioDte, firmarSetDteEnSitio } from './envioDte.js';
 import { generarTimbrePdf417 } from './pdf417.js';
 import { parseUploadResponse, xmlComoBytesIso88591 } from './siiClient.js';
@@ -79,6 +79,15 @@ function generarCafDePrueba({ rutEmisor = '78184828-K', tipoDte = 39, folioDesde
         `<FRMA algoritmo="SHA1withRSA">TESTFIRMASII</FRMA></CAF>`;
     return { rutEmisor, tipoDte, folioDesde, folioHasta, cafXmlOriginal, rsaPrivateKeyPem: privateKey, rsaPublicKeyPem: publicKey };
 }
+
+// Emisor y receptor completos (todos los campos que exige el Formato DTE para factura y notas).
+const EMISOR_PRUEBA = {
+    rut: '78184828-K', razonSocial: 'NATIVECODE SPA', giro: 'Desarrollo de software',
+    acteco: '620100', direccion: 'Las Canarias PC 2', comuna: 'ÑIQUÉN',
+};
+const RECEPTOR_PRUEBA = {
+    rut: '11111111-1', nombre: 'Cliente de Prueba', giro: 'Comercio', direccion: 'Calle Falsa 123', comuna: 'Santiago',
+};
 
 let failed = 0;
 function check(name, condition, detail = '') {
@@ -341,8 +350,8 @@ console.log('\n[6] Regresión — truncado seguro y validaciones de entrada');
     check('buildYFirmarDte normaliza un RUT de receptor con puntos', (() => {
         const { dteXmlFirmado } = buildYFirmarDte({
             tipoDte: 33, folio: 1, fechaEmision: '2026-07-18',
-            emisor: { rut: cafFactura.rutEmisor, razonSocial: 'NATIVECODE SPA' },
-            receptor: { rut: '12.345.678-5', nombre: 'Cliente Con Puntos' },
+            emisor: EMISOR_PRUEBA,
+            receptor: { ...RECEPTOR_PRUEBA, rut: '12.345.678-5', nombre: 'Cliente Con Puntos' },
             detalle: [{ nombre: 'Servicio', cantidad: 1, precioUnitario: 1000 }],
             caf: cafFactura, pemData,
         });
@@ -353,8 +362,8 @@ console.log('\n[6] Regresión — truncado seguro y validaciones de entrada');
         try {
             buildYFirmarDte({
                 tipoDte: 33, folio: 1, fechaEmision: '2026-07-18',
-                emisor: { rut: cafSintetico.rutEmisor, razonSocial: 'NATIVECODE SPA' },
-                receptor: { nombre: 'x' },
+                emisor: EMISOR_PRUEBA,
+                receptor: RECEPTOR_PRUEBA,
                 detalle: [{ nombre: 'x', cantidad: 1, precioUnitario: 100 }],
                 caf: cafSintetico, // es de tipo 39, se pide emitir 33
                 pemData,
@@ -389,8 +398,8 @@ console.log('\n[8] Descuento/recargo global (<DscRcGlobal>) + Referencia (<Refer
     const pemData = generarPfxDePrueba();
     const cafFactura = generarCafDePrueba({ tipoDte: 33, folioDesde: 1, folioHasta: 10 });
     const cafNc = generarCafDePrueba({ tipoDte: 61, folioDesde: 1, folioHasta: 10 });
-    const emisorTest = { rut: cafFactura.rutEmisor, razonSocial: 'NATIVECODE SPA', giro: 'Desarrollo de software' };
-    const receptorTest = { rut: '11111111-1', nombre: 'Cliente Test' };
+    const emisorTest = EMISOR_PRUEBA;
+    const receptorTest = RECEPTOR_PRUEBA;
 
     // 8.1 — Regresión: Factura simple (sin descuentosGlobales/referencias) no debe cambiar.
     const facturaSimple = buildYFirmarDte({
@@ -493,7 +502,7 @@ console.log('\n[9] Regresión — sobre EnvioDTE: FchResol obligatorio, TpoDTE, 
     // propio <DTE> y firma de inmediato, para uso aislado/pruebas (no para meter en un EnvioDTE).
     const { dteXmlFirmado } = buildYFirmarDte({
         tipoDte: 39, folio: 1, fechaEmision: '2026-07-18',
-        emisor: { rut: cafSintetico.rutEmisor, razonSocial: 'NATIVECODE SPA' },
+        emisor: EMISOR_PRUEBA,
         receptor: { rut: '66666666-6', nombre: 'Cliente de Prueba' },
         detalle: [{ nombre: 'Cambio de aceite', cantidad: 1, precioUnitario: 19900 }],
         caf: cafSintetico, pemData,
@@ -505,8 +514,8 @@ console.log('\n[9] Regresión — sobre EnvioDTE: FchResol obligatorio, TpoDTE, 
     const cafFactura = generarCafDePrueba({ tipoDte: 33 });
     const paramsFactura = {
         tipoDte: 33, folio: 1, fechaEmision: '2026-07-18',
-        emisor: { rut: '78184828-K', razonSocial: 'NATIVECODE SPA', comuna: 'ÑIQUÉN' },
-        receptor: { rut: '11111111-1', nombre: 'Cliente de Prueba' },
+        emisor: EMISOR_PRUEBA,
+        receptor: RECEPTOR_PRUEBA,
         detalle: [{ nombre: 'Cajón', cantidad: 1, precioUnitario: 1000 }],
         caf: cafFactura,
     };
@@ -604,8 +613,30 @@ console.log('\n[10] Regresión — bytes ISO-8859-1 reales al enviar (bug real: 
     check('lanza error explícito si el XML tiene un carácter fuera del rango ISO-8859-1 (en vez de truncarlo en silencio)', lanzaConCaracterFueraDeRango);
 }
 
-// ── 11. Fechas en hora de Chile (TmstFirma, TSTED, TmstFirmaEnv, FchEmis) ──
-console.log('\n[11] Fechas en hora de Chile, no UTC');
+// ── 11. Validación de datos obligatorios antes de reservar folio ──
+console.log('\n[11] Validación previa de datos obligatorios (rechazos HED-3-845/846 y HED-1-844, 2026-12-15)');
+{
+    const faltantesDe = (params) => {
+        try { validarDatosDte(params); return []; } catch (e) { return e instanceof DatosDteInvalidosError ? e.faltantes : ['ERROR INESPERADO']; }
+    };
+    const detalle = [{ nombre: 'Cajón', cantidad: 1, precioUnitario: 1000 }];
+
+    check('factura con emisor y receptor completos pasa', faltantesDe({ tipoDte: 33, emisor: EMISOR_PRUEBA, receptor: RECEPTOR_PRUEBA, detalle }).length === 0);
+    const sinDireccion = faltantesDe({ tipoDte: 33, emisor: EMISOR_PRUEBA, receptor: { rut: '11111111-1', nombre: 'X' }, detalle });
+    check('factura sin dirección, comuna ni giro del receptor se rechaza listando los tres',
+        ['receptor: dirección', 'receptor: comuna', 'receptor: giro'].every((f) => sinDireccion.includes(f)), sinDireccion.join(', '));
+    check('factura sin actividad económica del emisor se rechaza',
+        faltantesDe({ tipoDte: 33, emisor: { ...EMISOR_PRUEBA, acteco: '' }, receptor: RECEPTOR_PRUEBA, detalle }).includes('emisor: actividad económica'));
+    check('boleta sin datos del receptor pasa (receptor genérico 66666666-6)',
+        faltantesDe({ tipoDte: 39, emisor: { ...EMISOR_PRUEBA, acteco: undefined }, receptor: {}, detalle }).length === 0);
+    check('nota de crédito sin referencia se rechaza',
+        faltantesDe({ tipoDte: 61, emisor: EMISOR_PRUEBA, receptor: RECEPTOR_PRUEBA, detalle }).includes('referencia al documento que se corrige o anula'));
+    check('campos con solo espacios cuentan como faltantes',
+        faltantesDe({ tipoDte: 33, emisor: EMISOR_PRUEBA, receptor: { ...RECEPTOR_PRUEBA, comuna: '   ' }, detalle }).includes('receptor: comuna'));
+}
+
+// ── 12. Fechas en hora de Chile (TmstFirma, TSTED, TmstFirmaEnv, FchEmis) ──
+console.log('\n[12] Fechas en hora de Chile, no UTC');
 {
     check('timestamp de verano (UTC-3): 02:30Z del 16-12 es 23:30 del 15-12',
         timestampChile(new Date('2026-12-16T02:30:00Z')) === '2026-12-15T23:30:00');

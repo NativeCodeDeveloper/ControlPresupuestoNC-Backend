@@ -194,6 +194,56 @@ function buildReferencia(referencias) {
         .join('');
 }
 
+// Tipos de documento que llevan los datos completos del receptor (todo menos Boleta 39/41).
+const TIPOS_CON_RECEPTOR_COMPLETO = new Set([33, 34, 43, 46, 52, 56, 61]);
+const TIPOS_NOTA = new Set([56, 61]);
+
+/** Error de datos de entrada: el documento no se puede emitir tal como viene. */
+export class DatosDteInvalidosError extends Error {
+    constructor(faltantes) {
+        super(`Datos incompletos para emitir el documento: ${faltantes.join('; ')}`);
+        this.name = 'DatosDteInvalidosError';
+        this.faltantes = faltantes;
+    }
+}
+
+/**
+ * Valida los datos obligatorios según el Formato DTE v2.5 ANTES de reservar folio: un rechazo
+ * del SII por datos faltantes gasta el folio igual (ej. folio 3 del CAF 33, 2026-12-15:
+ * HED-3-845 sin DirRecep, HED-3-846 sin CmnaRecep, HED-1-844 sin GiroRecep). El XSD deja varios
+ * de estos campos como opcionales, pero el SII los exige en factura y notas.
+ *
+ * @throws {DatosDteInvalidosError} con la lista completa de lo que falta
+ */
+export function validarDatosDte({ tipoDte, emisor, receptor, detalle, referencias = [] }) {
+    const faltantes = [];
+    const falta = (valor) => valor === undefined || valor === null || String(valor).trim() === '';
+
+    if (!Array.isArray(detalle)) faltantes.push('detalle debe ser un arreglo');
+    else if (detalle.length === 0 && referencias.length === 0) {
+        // Una NC/ND que solo corrige texto o anula puede venir sin líneas, pero con referencia.
+        faltantes.push('al menos una línea de detalle o una referencia');
+    }
+
+    for (const [campo, etiqueta] of [['rut', 'RUT'], ['razonSocial', 'razón social'], ['giro', 'giro'], ['direccion', 'dirección'], ['comuna', 'comuna']]) {
+        if (falta(emisor?.[campo])) faltantes.push(`emisor: ${etiqueta}`);
+    }
+
+    if (TIPOS_CON_RECEPTOR_COMPLETO.has(tipoDte)) {
+        // Acteco es obligatorio en el XSD de factura/notas; el formato de Boleta no lo usa.
+        if (falta(emisor?.acteco)) faltantes.push('emisor: actividad económica');
+        for (const [campo, etiqueta] of [['rut', 'RUT'], ['nombre', 'razón social'], ['giro', 'giro'], ['direccion', 'dirección'], ['comuna', 'comuna']]) {
+            if (falta(receptor?.[campo])) faltantes.push(`receptor: ${etiqueta}`);
+        }
+    }
+
+    if (TIPOS_NOTA.has(tipoDte) && referencias.length === 0) {
+        faltantes.push('referencia al documento que se corrige o anula');
+    }
+
+    if (faltantes.length) throw new DatosDteInvalidosError(faltantes);
+}
+
 /**
  * Arma (sin firmar) el contenido de <Documento>: Encabezado + Detalle + Timbre Electrónico (TED,
  * ver ted.js) + TmstFirma. Se firma después con `firmarDte()`, dentro de su propio <DTE> suelto
@@ -213,17 +263,7 @@ function buildReferencia(referencias) {
  * @returns {{ documentoId: string, montos: object, documentoXml: string }}
  */
 export function buildDte({ tipoDte, folio, fechaEmision, fechaVencimiento, emisor, receptor, detalle, descuentosGlobales = [], referencias = [], caf }) {
-    if (!Array.isArray(detalle)) {
-        throw new Error('El documento requiere un arreglo de detalle');
-    }
-    if (detalle.length === 0 && referencias.length === 0) {
-        // Una Nota de Crédito/Débito que solo corrige texto (ej. "corrige giro del receptor",
-        // "anula factura") puede no traer líneas de detalle, siempre que traiga una referencia.
-        throw new Error('El documento requiere al menos una línea de detalle, o una referencia (Nota de Crédito/Débito)');
-    }
-    if (!emisor?.rut || !emisor?.razonSocial) {
-        throw new Error('Faltan datos del emisor (RUT y razón social son obligatorios)');
-    }
+    validarDatosDte({ tipoDte, emisor, receptor, detalle, referencias });
     if (caf.tipoDte !== tipoDte) {
         // El TED toma el tipo de documento del propio CAF (ted.js), no del parámetro tipoDte —
         // si no coinciden, el documento quedaría autoinconsistente (Encabezado dice un tipo,
