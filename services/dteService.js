@@ -260,9 +260,9 @@ export async function actualizarEstadosPendientes(ambiente = 'certificacion') {
     let actualizados = 0;
     for (const doc of pendientes) {
         try {
-            const { estado } = await siiClient.consultarEstadoEnvio({ trackId: doc.track_id, rutCompania: rut, dvCompania: dv, token, ambiente });
-            if (!estado) continue;
-            const nuevoEstado = estado === '0' || estado === 'OK' ? 'aceptado' : estado.toLowerCase().includes('rech') ? 'rechazado' : 'observado';
+            const respuesta = await siiClient.consultarEstadoEnvio({ trackId: doc.track_id, rutCompania: rut, dvCompania: dv, token, ambiente });
+            const nuevoEstado = siiClient.interpretarEstadoEnvio(respuesta);
+            if (nuevoEstado === 'enviado') continue;
             await db.ejecutarQuery('UPDATE dte_documentos SET estado_sii = ? WHERE id = ?', [nuevoEstado, doc.id]);
             actualizados++;
         } catch (error) {

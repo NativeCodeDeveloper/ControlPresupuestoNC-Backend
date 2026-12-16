@@ -232,9 +232,43 @@ export async function consultarEstadoEnvio({ trackId, rutCompania, dvCompania, t
         `</getEstUp>`;
     const soapResponse = await soapCall(url, body, '');
     const returnXml = decodeXmlEntities(extractTag(soapResponse, 'getEstUpReturn') || '');
+    const contador = (tag) => {
+        const valor = extractTag(returnXml, tag);
+        return valor === null ? null : Number(valor);
+    };
     return {
         estado: extractTag(returnXml, 'ESTADO'),
         glosa: extractTag(returnXml, 'GLOSA') || extractTag(returnXml, 'ESTADO_MSG'),
+        informados: contador('INFORMADOS'),
+        aceptados: contador('ACEPTADOS'),
+        rechazados: contador('RECHAZADOS'),
+        reparos: contador('REPAROS'),
         raw: returnXml,
     };
+}
+
+// Estados intermedios del envío (todavía en revisión): REC recibido, SOK schema OK, CRT
+// carátula OK, FOK firma del envío OK, PDR en proceso. Manual OI2003_UPDTE_MDE, tabla de estados.
+const ESTADOS_EN_PROCESO = new Set(['REC', 'SOK', 'CRT', 'FOK', 'PDR', 'PRD']);
+// Rechazo del envío completo: RSC schema, RFR firma, RCT carátula, RCH/RPT otros rechazos.
+const ESTADOS_RECHAZO_ENVIO = new Set(['RSC', 'RFR', 'RCT', 'RCH', 'RPT', 'RCS']);
+
+/**
+ * Traduce la respuesta de `consultarEstadoEnvio` al estado de `dte_documentos.estado_sii`.
+ * OJO: `EPR - Envío Procesado` NO significa aceptado, solo que el SII terminó de revisar; el
+ * resultado de cada documento está en los contadores (y su motivo, en el correo de resultado).
+ * @param {{ estado: string|null, aceptados?: number|null, rechazados?: number|null, reparos?: number|null }} respuesta
+ * @returns {'enviado'|'aceptado'|'rechazado'|'observado'}
+ */
+export function interpretarEstadoEnvio({ estado, aceptados, rechazados, reparos }) {
+    if (!estado || ESTADOS_EN_PROCESO.has(estado)) return 'enviado';
+    if (ESTADOS_RECHAZO_ENVIO.has(estado)) return 'rechazado';
+    if (estado === 'EPR') {
+        if (rechazados > 0) return 'rechazado';
+        if (reparos > 0) return 'observado';
+        if (aceptados > 0) return 'aceptado';
+    }
+    // Códigos de error de la consulta (-1..-14, 001-003) o estados no documentados: se deja en
+    // "enviado" para que el cron lo vuelva a consultar en vez de darlo por cerrado.
+    return 'enviado';
 }

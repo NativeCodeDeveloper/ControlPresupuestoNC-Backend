@@ -43,7 +43,7 @@ import { pfxToPem, signDocumento } from './signXml.js';
 import { buildDte, buildYFirmarDte, firmarDte, validarDatosDte, DatosDteInvalidosError, computeMontosBoleta, computeMontosFactura } from './dteXml.js';
 import { buildCaratula, buildEnvioDte, firmarSetDteEnSitio } from './envioDte.js';
 import { generarTimbrePdf417 } from './pdf417.js';
-import { parseUploadResponse, xmlComoBytesIso88591 } from './siiClient.js';
+import { parseUploadResponse, xmlComoBytesIso88591, interpretarEstadoEnvio } from './siiClient.js';
 import { timestampChile, fechaChile } from './fechas.js';
 
 // Genera un certificado autofirmado + llave, empaquetado como .pfx en memoria, para probar los
@@ -644,6 +644,18 @@ console.log('\n[12] Fechas en hora de Chile, no UTC');
         timestampChile(new Date('2026-07-01T12:00:00Z')) === '2026-07-01T08:00:00');
     check('FchEmis usa la fecha chilena, no la UTC', fechaChile(new Date('2026-12-16T02:30:00Z')) === '2026-12-15');
     check('formato de 19 caracteres sin zona ni milisegundos', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(timestampChile()));
+}
+
+// ── 13. Interpretación del estado del envío (QueryEstUp) ──
+console.log('\n[13] Estado del envío: EPR no significa aceptado');
+{
+    check('EPR con 1 rechazado (Track 0266201278, 2026-12-15) queda rechazado',
+        interpretarEstadoEnvio({ estado: 'EPR', aceptados: 0, rechazados: 1, reparos: 0 }) === 'rechazado');
+    check('EPR con reparos queda observado', interpretarEstadoEnvio({ estado: 'EPR', aceptados: 1, rechazados: 0, reparos: 1 }) === 'observado');
+    check('EPR con todo aceptado queda aceptado', interpretarEstadoEnvio({ estado: 'EPR', aceptados: 1, rechazados: 0, reparos: 0 }) === 'aceptado');
+    check('estados intermedios (REC, SOK, FOK) siguen como enviado', ['REC', 'SOK', 'FOK'].every((e) => interpretarEstadoEnvio({ estado: e }) === 'enviado'));
+    check('RFR (error de firma del envío) queda rechazado', interpretarEstadoEnvio({ estado: 'RFR' }) === 'rechazado');
+    check('un error de consulta (-11) no cierra el documento', interpretarEstadoEnvio({ estado: '-11' }) === 'enviado');
 }
 
 console.log(`\n${failed === 0 ? '✅ Todas las verificaciones pasaron.' : `❌ ${failed} verificación(es) fallaron.`}\n`);
