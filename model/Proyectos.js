@@ -1,6 +1,11 @@
 import DataBase from "../config/Database.js";
 
 const SOFT_DELETE_PREFIX = "[ELIMINADO]#";
+// Datos del cliente que se usan como receptor de factura (DTE). Whitelist del PATCH de facturación.
+export const CAMPOS_FACTURACION_CLIENTE = [
+    "nombre_cliente", "rut_cliente", "giro_cliente", "direccion_cliente", "comuna_cliente",
+    "email_cliente", "telefono_cliente",
+];
 const ESTADO_CANCELADO = 6;
 let proyectosColumnsCache = null;
 let proyectosColumnsCachePromise = null;
@@ -178,7 +183,7 @@ export default class Proyectos {
     }
 
     // CREAR NUEVO PROYECTO
-    async insertProyecto(codigo_interno, nombre, tipo_proyecto_id, estado_proyecto_id, nombre_cliente, rut_cliente, email_cliente, telefono_cliente, profesion_cliente, monto_acordado, fecha_creacion, fecha_entrega, observaciones, ciclo_facturacion, fecha_inicio_servicio, fecha_proximo_pago, url_cobro_mercadopago, afecto_iva = 1, direccion_cliente = null, comuna_cliente = null) {
+    async insertProyecto(codigo_interno, nombre, tipo_proyecto_id, estado_proyecto_id, nombre_cliente, rut_cliente, email_cliente, telefono_cliente, profesion_cliente, monto_acordado, fecha_creacion, fecha_entrega, observaciones, ciclo_facturacion, fecha_inicio_servicio, fecha_proximo_pago, url_cobro_mercadopago, afecto_iva = 1, direccion_cliente = null, comuna_cliente = null, giro_cliente = undefined) {
         const conexion = DataBase.getInstance();
         try {
             const hasActivo = await hasProyectosColumn(conexion, "activo");
@@ -226,6 +231,11 @@ export default class Proyectos {
                 vals.push(comuna_cliente || null);
             }
 
+            if (await hasProyectosColumn(conexion, "giro_cliente")) {
+                cols.push("giro_cliente");
+                vals.push(giro_cliente || null);
+            }
+
             if (hasActivo) {
                 cols.push("activo");
                 vals.push(1);
@@ -244,7 +254,7 @@ export default class Proyectos {
     }
 
     // ACTUALIZAR PROYECTO
-    async updateProyecto(id, nombre, tipo_proyecto_id, estado_proyecto_id, nombre_cliente, rut_cliente, email_cliente, telefono_cliente, profesion_cliente, monto_acordado, fecha_entrega, observaciones, ciclo_facturacion, fecha_inicio_servicio, fecha_proximo_pago, url_cobro_mercadopago, afecto_iva = 1, direccion_cliente = null, comuna_cliente = null) {
+    async updateProyecto(id, nombre, tipo_proyecto_id, estado_proyecto_id, nombre_cliente, rut_cliente, email_cliente, telefono_cliente, profesion_cliente, monto_acordado, fecha_entrega, observaciones, ciclo_facturacion, fecha_inicio_servicio, fecha_proximo_pago, url_cobro_mercadopago, afecto_iva = 1, direccion_cliente = null, comuna_cliente = null, giro_cliente = undefined) {
         const conexion = DataBase.getInstance();
         try {
             const hasActivo = await hasProyectosColumn(conexion, "activo");
@@ -304,6 +314,12 @@ export default class Proyectos {
                 param.push(comuna_cliente ?? null);
             }
 
+            // Solo si viene en el body: las pantallas que no editan el giro no deben borrarlo.
+            if (giro_cliente !== undefined && await hasProyectosColumn(conexion, "giro_cliente")) {
+                setParts.push("giro_cliente = ?");
+                param.push(giro_cliente || null);
+            }
+
             if (hasFechaCancelacion) {
                 setParts.push("fecha_cancelacion = CASE WHEN ? = ? THEN COALESCE(fecha_cancelacion, NOW()) ELSE NULL END");
                 param.push(estado_proyecto_id ?? null, ESTADO_CANCELADO);
@@ -328,6 +344,32 @@ export default class Proyectos {
     }
 
     // CAMBIAR ESTADO DEL PROYECTO
+    /**
+     * Actualiza solo los datos de facturación del cliente (los que van como receptor del DTE).
+     * Solo se escriben las claves presentes en `datos`; el resto del proyecto no se toca.
+     * @param {number|string} id
+     * @param {Object} datos - subconjunto de CAMPOS_FACTURACION_CLIENTE
+     */
+    async updateDatosFacturacion(id, datos) {
+        const conexion = DataBase.getInstance();
+        try {
+            const columnas = await getProyectosColumns(conexion);
+            const campos = CAMPOS_FACTURACION_CLIENTE.filter((c) => datos[c] !== undefined && columnas.has(c));
+            if (!campos.length) return { affectedRows: 0 };
+
+            const idColumn = await getProyectoIdColumn(conexion);
+            const param = [...campos.map((c) => (String(datos[c] ?? '').trim() || null)), id];
+            const where = [`${idColumn} = ?`];
+            if (columnas.has("activo")) where.push("activo = 1");
+
+            const query = `UPDATE proyectos SET ${campos.map((c) => `${c} = ?`).join(", ")} WHERE ${where.join(" AND ")}`;
+            return await conexion.ejecutarQuery(query, param);
+        } catch (error) {
+            console.error('[Proyectos.updateDatosFacturacion]', error);
+            throw new Error('Error al actualizar los datos de facturación del cliente');
+        }
+    }
+
     async updateEstadoProyecto(id, estado_proyecto_id) {
         const conexion = DataBase.getInstance();
         try {

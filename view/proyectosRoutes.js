@@ -25,6 +25,9 @@ router.put('/:id', ProyectosController.actualizarProyecto);
 // PATCH - Cambiar estado del proyecto
 router.patch('/:id/estado', ProyectosController.cambiarEstadoProyecto);
 
+// PATCH - Datos de facturación del cliente (receptor del DTE), sin tocar el resto del proyecto
+router.patch('/:id/datos-facturacion', ProyectosController.actualizarDatosFacturacion);
+
 // DELETE - Eliminar proyecto
 router.delete('/:id', ProyectosController.eliminarProyecto);
 

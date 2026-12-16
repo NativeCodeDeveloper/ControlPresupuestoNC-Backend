@@ -136,6 +136,7 @@ export default class ProyectosController {
      *   monto_acordado (number, requerido),
      *   codigo_interno (string, opcional — se genera si se omite),
      *   rut_cliente, email_cliente, telefono_cliente, profesion_cliente (opcionales),
+     *   direccion_cliente, comuna_cliente, giro_cliente (opcionales; obligatorios para emitir factura),
      *   fecha_creacion (YYYY-MM-DD, opcional — default hoy),
      *   fecha_entrega (YYYY-MM-DD, opcional),
      *   observaciones (string, opcional)
@@ -162,7 +163,8 @@ export default class ProyectosController {
                 fecha_proximo_pago,
                 url_cobro_mercadopago,
                 direccion_cliente,
-                comuna_cliente
+                comuna_cliente,
+                giro_cliente
             } = req.body;
 
             // Validar campos mínimos obligatorios
@@ -202,7 +204,8 @@ export default class ProyectosController {
                         url_cobro_mercadopago || null,
                         afecto_iva !== undefined ? afecto_iva : 1,
                         direccion_cliente || null,
-                        comuna_cliente || null
+                        comuna_cliente || null,
+                        giro_cliente || null
                     );
                     break;
                 } catch (error) {
@@ -253,7 +256,8 @@ export default class ProyectosController {
                 fecha_proximo_pago,
                 url_cobro_mercadopago,
                 direccion_cliente,
-                comuna_cliente
+                comuna_cliente,
+                giro_cliente
             } = req.body;
 
             if (!id || !nombre || !nombre_cliente) {
@@ -283,7 +287,8 @@ export default class ProyectosController {
                 url_cobro_mercadopago ?? null,
                 afecto_iva !== undefined ? afecto_iva : 1,
                 direccion_cliente ?? null,
-                comuna_cliente ?? null
+                comuna_cliente ?? null,
+                giro_cliente
             );
             // affectedRows=0 indica que el proyecto no existe o fue eliminado
             if (!resultado || Number(resultado.affectedRows || 0) === 0) {
@@ -304,6 +309,26 @@ export default class ProyectosController {
      * Params: id
      * Body: { estado_proyecto_id (number, requerido) }
      */
+    /**
+     * actualizarDatosFacturacion - Actualiza solo los datos de facturación del cliente
+     * (razón social, RUT, giro, dirección, comuna, contacto) sin tocar el resto del proyecto.
+     * Ruta: PATCH /api/proyectos/:id/datos-facturacion
+     */
+    static async actualizarDatosFacturacion(req, res) {
+        try {
+            const proyecto = new Proyectos();
+            const resultado = await proyecto.updateDatosFacturacion(req.params.id, req.body || {});
+            if (!resultado || Number(resultado.affectedRows || 0) === 0) {
+                return res.status(404).json({ message: "Proyecto no encontrado o sin datos para actualizar" });
+            }
+            emitUpdate('ncf:update');
+            return res.json({ ok: true });
+        } catch (error) {
+            console.error("[ProyectosController.actualizarDatosFacturacion]", error);
+            return res.status(500).json({ message: "Error al guardar los datos de facturación" });
+        }
+    }
+
     static async cambiarEstadoProyecto(req, res) {
         try {
             const { id } = req.params;

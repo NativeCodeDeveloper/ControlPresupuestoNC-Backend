@@ -26,7 +26,7 @@ async function construirEmisorReceptor(idProyecto) {
     const receptor = {
         rut: datosProyecto.rut_cliente || null,
         nombre: datosProyecto.nombre_cliente,
-        giro: datosProyecto.profesion_cliente,
+        giro: datosProyecto.giro_cliente,
         direccion: datosProyecto.direccion_cliente,
         comuna: datosProyecto.comuna_cliente,
     };
