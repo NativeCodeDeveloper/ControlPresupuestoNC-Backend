@@ -809,6 +809,12 @@ en papel = tipo 60. Proveedor ficticio 78885550-8. Totales esperados: compras ti
 33 = 35.560, 46 = 10.303, 60 = 12.482. `verify.js` §15. Cada libro es un envío con su propio
 Track ID; los dos se declaran en "Declarar Avance".
 
+**RESULTADO (2026-12-17): LIBROS ACEPTADOS — Ventas Track `0266289442` y Compras Track `0266289444`,
+ambos `LOK - Envío de Libro Aceptado - Cuadrado`.** Primer intento de ventas (Track 0266289390)
+rechazado `LRH - Descuadrado`: "LBR-3 Error en Detalle - Falta [MntNeto MntExe MntIVA]" en la NC
+61#2 y la ND 56#1 (sin montos) → toda fila del detalle debe traer al menos uno de esos tres; se
+informa `MntExe` 0 (fix 45122c3, verify.js §15). Siguiente: Declarar Avance con los dos Track IDs.
+
 Construcción según el ejemplo oficial de LibreDTE (`examples/010-set_pruebas_basico.php`): NmbItem
 con el texto completo, `DescuentoPct` por línea, primera `<Referencia>` con TpoDocRef `SET`,
 FolioRef = folio del propio documento y RazonRef `CASO 5239166-n`; NC/ND sin montos llevan una
