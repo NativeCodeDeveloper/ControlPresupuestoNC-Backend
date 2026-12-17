@@ -161,8 +161,11 @@ function buildTotalesPeriodo(t) {
 }
 
 // Orden de los elementos según LibroCV_v10.xsd (Detalle). Los montos en 0 se omiten, salvo
-// MntTotal, que va siempre (una NC que solo corrige texto se informa con total 0).
+// MntTotal, que va siempre. Un documento sin montos (NC/ND que solo corrige texto) se informa con
+// MntExe 0: el SII exige al menos uno de MntNeto/MntExe/MntIVA en cada fila ("LBR-3 Error en
+// Detalle - Falta [MntNeto MntExe MntIVA]", Track 0266289390, 2026-12-17).
 function buildDetalle(d) {
+    const sinMontos = !d.montoExento && !d.montoNeto;
     const otrosImpXml = (d.otrosImpuestos || [])
         .map((o) => `<OtrosImp>\n${tag('CodImp', o.codigo)}${tag('TasaImp', o.tasa)}${tag('MntImp', o.monto)}</OtrosImp>\n`)
         .join('');
@@ -174,7 +177,7 @@ function buildDetalle(d) {
         tag('FchDoc', d.fecha) +
         tag('RUTDoc', d.rut) +
         (d.razonSocial ? tag('RznSoc', escapeXml(d.razonSocial, 50)) : '') +
-        (d.montoExento ? tag('MntExe', d.montoExento) : '') +
+        (d.montoExento || sinMontos ? tag('MntExe', d.montoExento || 0) : '') +
         (d.montoNeto ? tag('MntNeto', d.montoNeto) : '') +
         (d.iva ? tag('MntIVA', d.iva) : '') +
         (d.ivaNoRecuperable ? `<IVANoRec>\n${tag('CodIVANoRec', d.ivaNoRecuperable.codigo)}${tag('MntIVANoRec', d.ivaNoRecuperable.monto)}</IVANoRec>\n` : '') +

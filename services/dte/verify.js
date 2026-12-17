@@ -772,6 +772,8 @@ console.log('\n[15] Libros de Ventas 5239167 y Compras 5239168');
     for (const libro of [ventas, compras]) {
         const envioId = `Libro${libro.tipoOperacion}Test`;
         const xml = firmarLibro(buildLibroCompraVenta({ ...libro, rutEmisor: EMISOR_PRUEBA.rut, rutEnvia: '19169587-9', fchResol: '2026-07-18', nroResol: 0, envioId }), envioId, pemData);
+        const filasSinMonto = (xml.match(/<Detalle>[\s\S]*?<\/Detalle>/g) || []).filter((fila) => !/<(MntNeto|MntExe|MntIVA)>/.test(fila));
+        check(`${libro.tipoOperacion}: toda fila del detalle trae MntNeto, MntExe o MntIVA (LBR-3, Track 0266289390)`, filasSinMonto.length === 0, `${filasSinMonto.length} filas sin monto`);
         check(`${libro.tipoOperacion}: carátula ESPECIAL/TOTAL con FolioNotificacion ${libro.folioNotificacion}`,
             xml.includes('<TipoLibro>ESPECIAL</TipoLibro>') && xml.includes(`<FolioNotificacion>${libro.folioNotificacion}</FolioNotificacion>`) && xml.includes('<NroResol>0</NroResol>'));
 
