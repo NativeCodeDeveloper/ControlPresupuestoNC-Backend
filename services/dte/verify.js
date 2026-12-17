@@ -32,6 +32,8 @@
  *       extraído solo (sin el `xmlns:xsi` de <EnvioDTE>). Se verifica cada DTE sacado del sobre y
  *       re-serializado aparte, y que la firma "en sitio" del Documento (el bug) falla así.
  * 10. Regresión — bytes ISO-8859-1 reales al enviar (tildes/ñ).
+ * 15. Libros de Ventas (5239167) y Compras (5239168) del Set de Pruebas: montos por tratamiento de
+ *     IVA, resumen por tipo, firma del EnvioLibro y validación contra LibroCV_v10.xsd.
  */
 import crypto from 'crypto';
 import forge from 'node-forge';
@@ -46,7 +48,9 @@ import { generarTimbrePdf417 } from './pdf417.js';
 import { parseUploadResponse, xmlComoBytesIso88591, interpretarEstadoEnvio, contadoresEstadoEnvio } from './siiClient.js';
 import { timestampChile, fechaChile } from './fechas.js';
 import { SET_BASICO_5239166, RECEPTOR_SET, armarDocumentosSet } from './setPruebas.js';
-import { validarEnvioDte } from './validarXsd.js';
+import { validarEnvioDte, validarLibroCompraVenta } from './validarXsd.js';
+import { buildLibroCompraVenta, firmarLibro, resumirPeriodo, detalleCompra } from './libroCompraVenta.js';
+import { libroVentasSet, libroComprasSet, SET_BASICO_ENVIADO } from './setLibros.js';
 
 // Genera un certificado autofirmado + llave, empaquetado como .pfx en memoria, para probar los
 // flujos de firma sin depender del certificado real del usuario.
@@ -727,6 +731,64 @@ console.log('\n[14] Set Básico 5239166 completo, validado contra EnvioDTE_v10.x
     const xsd = validarEnvioDte(envio);
     if (!xsd.disponible) console.log('  - validación XSD omitida: xmllint no está instalado en esta máquina');
     else check('el sobre completo es válido contra EnvioDTE_v10.xsd (DTE_v10 2026-02-06)', xsd.ok, xsd.errores.slice(0, 5).join(' | '));
+}
+
+// ── 15. Libros de Ventas y Compras del Set de Pruebas (IECV), validados contra LibroCV_v10.xsd ──
+console.log('\n[15] Libros de Ventas 5239167 y Compras 5239168');
+{
+    const pemData = generarPfxDePrueba();
+    const ventas = libroVentasSet();
+    const compras = libroComprasSet();
+
+    check('ventas: los 8 documentos del Set Básico con los folios enviados',
+        ventas.detalles.length === 8 && ventas.detalles.map((d) => `${d.tipoDoc}#${d.folio}`).join(',') === '33#4,33#5,33#6,33#7,61#2,61#3,61#4,56#1');
+    check('ventas: todos con la fecha del envío', ventas.detalles.every((d) => d.fecha === SET_BASICO_ENVIADO.fechaEmision));
+    check('ventas: la NC que anula (caso 7) informa el mismo total que la factura del caso 3', ventas.detalles[6].montoTotal === ventas.detalles[2].montoTotal);
+    check('ventas: factura caso 4 con descuento global 24% sobre afectos (neto 3.441.629)', ventas.detalles[3].montoNeto === 3441629 && ventas.detalles[3].montoExento === 13684);
+
+    const [f234, f32, f781, nc451, f67, fc9, nc211] = compras.detalles;
+    check('compras: factura del giro 234 → IVA 8.230, total 51.545', f234.iva === 8230 && f234.montoTotal === 51545);
+    check('compras: factura 32 con exento → total 21.900', f32.montoExento === 10077 && f32.iva === 1888 && f32.montoTotal === 21900);
+    check('compras: IVA uso común va en IVAUsoComun, no en MntIVA', f781.ivaUsoComun === 5710 && f781.iva === undefined && f781.montoTotal === 35761);
+    check('compras: entrega gratuita → IVA no recuperable código 4', f67.ivaNoRecuperable?.codigo === 4 && f67.ivaNoRecuperable.monto === 2181 && f67.iva === undefined && f67.montoTotal === 13660);
+    check('compras: retención total → OtrosImp 15 = IVA y el total no lo incluye',
+        fc9.otrosImpuestos?.[0]?.codigo === 15 && fc9.otrosImpuestos[0].monto === 1958 && fc9.ivaRetenidoTotal === 1958 && fc9.montoTotal === 10303);
+    check('compras: notas de crédito 451 y 211 como tipo 60', nc451.tipoDoc === 60 && nc211.tipoDoc === 60 && nc451.montoTotal === 3407 && nc211.montoTotal === 9075);
+
+    const resumen = resumirPeriodo(compras.detalles, { factorProporcionalidad: compras.factorProporcionalidad });
+    const tipo30 = resumen.find((t) => t.tipoDoc === 30);
+    check('resumen compras: tipos 30, 33, 46, 60 en orden', resumen.map((t) => t.tipoDoc).join(',') === '30,33,46,60');
+    check('resumen compras tipo 30: crédito IVA uso común = 5.710 × 0,6 = 3.426', tipo30.ivaUsoComun === 5710 && tipo30.creditoIvaUsoComun === 3426 && tipo30.montoTotal === 87306);
+    let sinFactor = false;
+    try { resumirPeriodo([detalleCompra({ tipoDoc: 30, folio: 1, fecha: '2026-12-01', rutProveedor: '78885550-8', montoNeto: 100, ivaUsoComun: true })]); } catch { sinFactor = true; }
+    check('IVA uso común sin factor de proporcionalidad lanza error', sinFactor);
+
+    let fueraDePeriodo = false;
+    try {
+        buildLibroCompraVenta({ ...compras, periodo: '2026-11', rutEmisor: EMISOR_PRUEBA.rut, rutEnvia: '19169587-9', fchResol: '2026-07-18', nroResol: 0, envioId: 'LibroX' });
+    } catch { fueraDePeriodo = true; }
+    check('un documento fuera del período tributario lanza error', fueraDePeriodo);
+
+    for (const libro of [ventas, compras]) {
+        const envioId = `Libro${libro.tipoOperacion}Test`;
+        const xml = firmarLibro(buildLibroCompraVenta({ ...libro, rutEmisor: EMISOR_PRUEBA.rut, rutEnvia: '19169587-9', fchResol: '2026-07-18', nroResol: 0, envioId }), envioId, pemData);
+        check(`${libro.tipoOperacion}: carátula ESPECIAL/TOTAL con FolioNotificacion ${libro.folioNotificacion}`,
+            xml.includes('<TipoLibro>ESPECIAL</TipoLibro>') && xml.includes(`<FolioNotificacion>${libro.folioNotificacion}</FolioNotificacion>`) && xml.includes('<NroResol>0</NroResol>'));
+
+        const doc = new DOMParser().parseFromString(xml, 'text/xml');
+        const [firma] = xpath.select("//*[local-name(.)='Signature']", doc);
+        let firmaOk = false;
+        try {
+            const verifier = new SignedXml({ publicCert: pemData.certPem });
+            verifier.loadSignature(firma);
+            firmaOk = verifier.checkSignature(xml);
+        } catch { /* firmaOk queda en false */ }
+        check(`${libro.tipoOperacion}: la firma del EnvioLibro es válida y es hermana del EnvioLibro`, firmaOk && firma.parentNode.localName === 'LibroCompraVenta');
+
+        const xsd = validarLibroCompraVenta(xml);
+        if (!xsd.disponible) console.log('  - validación XSD omitida: xmllint no está instalado en esta máquina');
+        else check(`${libro.tipoOperacion}: válido contra LibroCV_v10.xsd`, xsd.ok, xsd.errores.slice(0, 5).join(' | '));
+    }
 }
 
 console.log(`\n${failed === 0 ? '✅ Todas las verificaciones pasaron.' : `❌ ${failed} verificación(es) fallaron.`}\n`);

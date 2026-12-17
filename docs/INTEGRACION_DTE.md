@@ -797,6 +797,18 @@ TOTAL, Folio Notificación 2. Factor de proporcionalidad del IVA de uso común: 
 | Factura de compra electrónica | 9 | Compra con retención total del IVA | — | 10.303 |
 | Nota de crédito | 211 | Descuento a factura electrónica 32 | — | 7.626 |
 
+**Libros implementados (2026-12-17):** `services/dte/libroCompraVenta.js` (arma `<LibroCompraVenta>`
+según LibroCV_v10.xsd y firma el `<EnvioLibro>` en sitio), `services/dte/setLibros.js` (los dos
+libros como datos), `dteService.enviarLibroCompraVenta` (valida contra el XSD antes de enviar) y
+`scripts/emitir-libros.js ventas|compras [--enviar]`. Período 2026-12, ESPECIAL/TOTAL, NroResol 0,
+FchResol = la del CAF 33 que usó el Set Básico. Ventas: resumen + detalle de los 8 documentos
+(cruzado contra `dte_documentos` del Track 0266209814 antes de enviar). Compras: IVA uso común en
+`IVAUsoComun` + `FctProp` 0.6 y `TotCredIVAUsoComun` en el resumen; entrega gratuita en `IVANoRec`
+código 4; factura de compra (46) con `OtrosImp` código 15 + `IVARetTotal` (no suma al total); NC
+en papel = tipo 60. Proveedor ficticio 78885550-8. Totales esperados: compras tipo 30 = 87.306,
+33 = 35.560, 46 = 10.303, 60 = 12.482. `verify.js` §15. Cada libro es un envío con su propio
+Track ID; los dos se declaran en "Declarar Avance".
+
 Construcción según el ejemplo oficial de LibreDTE (`examples/010-set_pruebas_basico.php`): NmbItem
 con el texto completo, `DescuentoPct` por línea, primera `<Referencia>` con TpoDocRef `SET`,
 FolioRef = folio del propio documento y RazonRef `CASO 5239166-n`; NC/ND sin montos llevan una

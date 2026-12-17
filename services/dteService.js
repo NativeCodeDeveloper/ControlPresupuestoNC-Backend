@@ -4,6 +4,8 @@ import { parseCaf } from './dte/ted.js';
 import { pfxToPem, extraerRutCertificado } from './dte/signXml.js';
 import { buildDte, firmarDte, validarDatosDte, DatosDteInvalidosError } from './dte/dteXml.js';
 import { buildEnvioDte, firmarSetDteEnSitio } from './dte/envioDte.js';
+import { buildLibroCompraVenta, firmarLibro } from './dte/libroCompraVenta.js';
+import { validarLibroCompraVenta } from './dte/validarXsd.js';
 import * as siiClient from './dte/siiClient.js';
 import { armarDocumentosSet } from './dte/setPruebas.js';
 import { fechaChile } from './dte/fechas.js';
@@ -96,6 +98,21 @@ async function reservarFolios(conn, tipoDte, ambiente, cantidad) {
 // ─── Sobre, envío y registro ─────────────────────────────────────────────────
 
 /**
+ * FchResol/NroResol de una carátula (sobre EnvioDTE o libro). NroResol es 0 fijo en certificación
+ * (manual del SII); usar la Resolución real ahí da "RCT - Error en Carátula" (bug #10). En
+ * producción va la Resolución de la empresa.
+ * @param {'certificacion'|'produccion'} ambiente
+ * @param {string} fchResolCertificacion - fecha de autorización del CAF (la que aceptó el SII en el Set Básico)
+ */
+function resolucionCaratula(ambiente, fchResolCertificacion) {
+    const usarResolucionProduccion = ambiente === 'produccion' && process.env.DTE_NRO_RESOLUCION !== undefined;
+    return {
+        fchResol: usarResolucionProduccion ? process.env.DTE_FCH_RESOLUCION : fchResolCertificacion,
+        nroResol: usarResolucionProduccion ? Number(process.env.DTE_NRO_RESOLUCION) : 0,
+    };
+}
+
+/**
  * Arma el <EnvioDTE> con los DTE ya firmados y firma el SetDTE en sitio.
  * @param {Object} params
  * @param {Array<{ tipoDte: number, dteXmlFirmado: string }>} params.documentos
@@ -108,27 +125,24 @@ async function reservarFolios(conn, tipoDte, ambiente, cantidad) {
 function armarSobreFirmado({ documentos, emisor, pemData, fchResolCertificacion, ambiente, envioId }) {
     // RutEnvia es el titular del certificado (quien firma), no necesariamente la empresa.
     const rutEnvia = extraerRutCertificado(pemData.certificate);
-    // NroResol es 0 fijo en certificación (manual del SII); usar la Resolución real ahí da
-    // "RCT - Error en Carátula" (bug #10). En producción va la Resolución de la empresa.
-    const usarResolucionProduccion = ambiente === 'produccion' && process.env.DTE_NRO_RESOLUCION !== undefined;
     const { envioXmlSinFirmar } = buildEnvioDte({
         rutEmisor: emisor.rut,
         rutEnvia,
-        fchResol: usarResolucionProduccion ? process.env.DTE_FCH_RESOLUCION : fchResolCertificacion,
-        nroResol: usarResolucionProduccion ? Number(process.env.DTE_NRO_RESOLUCION) : 0,
+        ...resolucionCaratula(ambiente, fchResolCertificacion),
         documentos,
         envioId,
     });
     return { envioFirmado: firmarSetDteEnSitio(envioXmlSinFirmar, envioId, pemData), rutEnvia };
 }
 
-/** Obtiene token y sube el sobre al SII. */
-async function enviarSobre({ envioFirmado, emisor, rutEnvia, pemData, ambiente }) {
+/** Obtiene token y sube el sobre (o libro) al SII. */
+async function enviarSobre({ envioFirmado, nombreArchivo, emisor, rutEnvia, pemData, ambiente }) {
     const empresa = splitRut(emisor.rut);
     const envia = splitRut(rutEnvia);
     const token = await siiClient.obtenerToken(pemData, ambiente);
     const resultado = await siiClient.enviarSetDte({
         envioXmlFirmado: envioFirmado,
+        nombreArchivo,
         rutEnvia: envia.rut, dvEnvia: envia.dv,
         rutCompania: empresa.rut, dvCompania: empresa.dv,
         token, ambiente,
@@ -335,6 +349,56 @@ export async function emitirSetPruebas({ casos, emisor, receptor, idProyecto, am
         console.error('[dteService.emitirSetPruebas] Error:', error);
         throw error;
     }
+}
+
+/**
+ * Fecha de autorización del primer CAF activo de factura (33): la que usó el Set Básico como
+ * FchResol y el SII aceptó. Los libros del set van con la misma carátula.
+ */
+async function fchResolCertificacion(ambiente) {
+    const db = DataBase.getInstance();
+    const [caf] = await db.ejecutarQuery(
+        'SELECT id FROM dte_caf WHERE tipo_dte = 33 AND ambiente = ? AND activo = 1 ORDER BY folio_desde ASC LIMIT 1',
+        [ambiente]
+    );
+    if (!caf) throw new Error(`No hay CAF de factura activo (${ambiente}) del que tomar la FchResol de certificación`);
+    return (await cargarCafPorId(caf.id)).fechaAutorizacion;
+}
+
+/**
+ * Arma, firma, valida contra LibroCV_v10.xsd y (salvo `dryRun`) envía un Libro de Compras o
+ * Ventas (IECV) al SII. Un libro inválido no se envía. Sin xmllint (el VPS no lo trae) la
+ * validación se informa como no disponible: correr antes el dry-run en una máquina que lo tenga.
+ * No reserva folios ni escribe en la BD: el libro solo informa documentos; el Track ID se devuelve
+ * para declararlo en la postulación.
+ *
+ * @param {Object} params
+ * @param {Object} params.libro - { tipoOperacion, periodo, tipoLibro, tipoEnvio, folioNotificacion, detalles, factorProporcionalidad }, ver dte/setLibros.js
+ * @param {{ rut: string }} params.emisor
+ * @param {'certificacion'|'produccion'} [params.ambiente]
+ * @param {boolean} [params.dryRun]
+ * @returns {Promise<{ dryRun: boolean, libroXml: string, xsd: { disponible: boolean, ok: boolean, errores: string[] }, trackId?: string, estadoSii?: string, errorMensaje?: string }>}
+ */
+export async function enviarLibroCompraVenta({ libro, emisor, ambiente = 'certificacion', dryRun = false }) {
+    const pemData = cargarCertificado();
+    const rutEnvia = extraerRutCertificado(pemData.certificate);
+    const envioId = `Libro${libro.tipoOperacion}${libro.periodo.replace('-', '')}`;
+    const fchResolCert = ambiente === 'certificacion' ? await fchResolCertificacion(ambiente) : null;
+
+    const libroXml = firmarLibro(buildLibroCompraVenta({
+        ...libro,
+        rutEmisor: emisor.rut,
+        rutEnvia,
+        ...resolucionCaratula(ambiente, fchResolCert),
+        envioId,
+    }), envioId, pemData);
+    const xsd = validarLibroCompraVenta(libroXml);
+    if (xsd.disponible && !xsd.ok) throw new Error(`El libro no cumple LibroCV_v10.xsd:\n${xsd.errores.join('\n')}`);
+    if (dryRun) return { dryRun: true, libroXml, xsd };
+
+    const envio = await enviarSobre({ envioFirmado: libroXml, nombreArchivo: `${envioId}.xml`, emisor, rutEnvia, pemData, ambiente });
+    console.log(`[dteService.enviarLibroCompraVenta] ${libro.tipoOperacion} ${libro.periodo}: SII status=${envio.status} trackId=${envio.trackId}`);
+    return { dryRun: false, libroXml, xsd, trackId: envio.trackId, estadoSii: envio.estadoSii, errorMensaje: envio.errorMensaje };
 }
 
 /** Devuelve el último documento emitido para un proyecto (para "similar al último"). */

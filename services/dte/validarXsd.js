@@ -5,9 +5,10 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { xmlComoBytesIso88591 } from './siiClient.js';
 
-// Validación de un sobre <EnvioDTE> contra los esquemas oficiales del SII, ANTES de enviarlo:
-// un error de schema detectado aquí no gasta folios. Esquemas en ./schemas (DTE_v10.xsd y
-// SiiTypes_v10.xsd actualizados al 06/02/2026, copiados de libredte-lib-core).
+// Validación de un sobre <EnvioDTE> o de un libro <LibroCompraVenta> contra los esquemas oficiales
+// del SII, ANTES de enviarlo: un error de schema detectado aquí no gasta folios ni envíos. Esquemas
+// en ./schemas (DTE_v10.xsd y SiiTypes_v10.xsd actualizados al 06/02/2026; LibroCV_v10.xsd y sus
+// Lce*.xsd; todos copiados de libredte-lib-core).
 //
 // Usa `xmllint` (libxml2). Está en macOS; en el VPS no viene instalado, así que si falta la
 // validación se informa como "no disponible" en vez de fallar.
@@ -25,18 +26,19 @@ export function xmllintDisponible() {
 }
 
 /**
- * Valida un <EnvioDTE> completo (string) contra EnvioDTE_v10.xsd. Se escribe en ISO-8859-1, igual
+ * Valida un XML completo (string) contra un esquema de ./schemas. Se escribe en ISO-8859-1, igual
  * que lo que se envía al SII.
- * @param {string} envioXml
+ * @param {string} xml
+ * @param {string} esquema - nombre del .xsd, ej. 'EnvioDTE_v10.xsd'
  * @returns {{ disponible: boolean, ok: boolean, errores: string[] }}
  */
-export function validarEnvioDte(envioXml) {
+function validarContraEsquema(xml, esquema) {
     if (!xmllintDisponible()) return { disponible: false, ok: false, errores: ['xmllint no está instalado'] };
 
-    const archivo = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'envio-dte-')), 'EnvioDTE.xml');
-    fs.writeFileSync(archivo, xmlComoBytesIso88591(envioXml));
+    const archivo = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'xml-sii-')), 'documento.xml');
+    fs.writeFileSync(archivo, xmlComoBytesIso88591(xml));
     try {
-        execFileSync('xmllint', ['--noout', '--schema', path.join(SCHEMAS_DIR, 'EnvioDTE_v10.xsd'), archivo], { stdio: 'pipe' });
+        execFileSync('xmllint', ['--noout', '--schema', path.join(SCHEMAS_DIR, esquema), archivo], { stdio: 'pipe' });
         return { disponible: true, ok: true, errores: [] };
     } catch (error) {
         const salida = String(error.stderr || error.message);
@@ -46,3 +48,9 @@ export function validarEnvioDte(envioXml) {
         fs.rmSync(path.dirname(archivo), { recursive: true, force: true });
     }
 }
+
+/** Valida un sobre <EnvioDTE> contra EnvioDTE_v10.xsd. */
+export const validarEnvioDte = (envioXml) => validarContraEsquema(envioXml, 'EnvioDTE_v10.xsd');
+
+/** Valida un <LibroCompraVenta> (IECV) contra LibroCV_v10.xsd. */
+export const validarLibroCompraVenta = (libroXml) => validarContraEsquema(libroXml, 'LibroCV_v10.xsd');

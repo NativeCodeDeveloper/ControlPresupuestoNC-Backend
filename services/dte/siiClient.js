@@ -162,10 +162,12 @@ export function xmlComoBytesIso88591(xmlString) {
 }
 
 /**
- * Envía un sobre EnvioDTE ya firmado al SII vía upload (multipart/form-data).
+ * Envía un XML ya firmado al SII vía upload (multipart/form-data): un sobre <EnvioDTE> o un libro
+ * <LibroCompraVenta> (IECV), que usan el mismo DTEUpload.
  * Referencia: Manual Desarrollador Externo — Envío Automático DTE (OI2003_UPDTE_MDE), Cap. 2.
  * @param {Object} params
- * @param {string} params.envioXmlFirmado - el <EnvioDTE> firmado completo
+ * @param {string} params.envioXmlFirmado - el <EnvioDTE> o <LibroCompraVenta> firmado completo
+ * @param {string} [params.nombreArchivo='EnvioDTE.xml']
  * @param {string} params.rutEnvia - RUT (sin DV) de quien envía
  * @param {string} params.dvEnvia - dígito verificador de quien envía
  * @param {string} params.rutCompania - RUT (sin DV) de la empresa emisora
@@ -174,12 +176,12 @@ export function xmlComoBytesIso88591(xmlString) {
  * @param {'certificacion'|'produccion'} [params.ambiente]
  * @returns {Promise<{ status: number|null, trackId: string|null, raw: string }>}
  */
-export async function enviarSetDte({ envioXmlFirmado, rutEnvia, dvEnvia, rutCompania, dvCompania, token, ambiente = 'certificacion' }) {
+export async function enviarSetDte({ envioXmlFirmado, nombreArchivo = 'EnvioDTE.xml', rutEnvia, dvEnvia, rutCompania, dvCompania, token, ambiente = 'certificacion' }) {
     const { status: httpStatus, text } = await postMultipartConexionNueva(`https://${SII_HOSTS[ambiente]}/cgi_dte/UPL/DTEUpload`, {
         campos: { rutSender: rutEnvia, dvSender: dvEnvia, rutCompany: rutCompania, dvCompany: dvCompania },
         // Bytes ISO-8859-1 reales, como declara el prólogo: en UTF-8 las tildes/ñ llegarían
         // corruptas al SII y romperían la firma (bug #9, INTEGRACION_DTE.md).
-        archivo: { campo: 'archivo', nombre: 'EnvioDTE.xml', tipo: 'text/xml', datos: xmlComoBytesIso88591(envioXmlFirmado) },
+        archivo: { campo: 'archivo', nombre: nombreArchivo, tipo: 'text/xml', datos: xmlComoBytesIso88591(envioXmlFirmado) },
         headers: {
             Cookie: `TOKEN=${token}`,
             // "PROG 1.0" en el User-Agent hace que el SII responda XML (STATUS/TRACKID) en vez
@@ -343,6 +345,9 @@ export async function reenviarCorreoResultado({ trackId, rutCompania, dvCompania
 // Estados intermedios del envío (todavía en revisión): REC recibido, SOK schema OK, CRT
 // carátula OK, FOK firma del envío OK, PDR en proceso. Manual OI2003_UPDTE_MDE, tabla de estados.
 const ESTADOS_EN_PROCESO = new Set(['REC', 'SOK', 'CRT', 'FOK', 'PDR', 'PRD']);
+/** ¿El SII todavía está revisando el envío? (sirve también para libros, cuyos estados finales son otros) */
+export const envioEnProceso = (estado) => !estado || ESTADOS_EN_PROCESO.has(estado);
+
 // Rechazo del envío completo: RSC schema, RFR firma, RCT carátula, RCH/RPT otros rechazos.
 const ESTADOS_RECHAZO_ENVIO = new Set(['RSC', 'RFR', 'RCT', 'RCH', 'RPT', 'RCS']);
 
